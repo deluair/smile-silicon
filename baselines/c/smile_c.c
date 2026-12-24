@@ -1,7 +1,8 @@
 /* Matched Scalar-C baseline for smile-silicon.
  * Compiled with: clang -O3 -fno-tree-vectorize -fno-slp-vectorize -Wall -Wextra -Werror -lm
- * Implements exact same 5 modes, 64-pt 2-panel composite GL + BS-CV Heston Little Trap,
- * Hagan SABR + smooth ATM Taylor guard + Breeden-Litzenberger arb diagnostic + LM calibration.
+ * Implements exact same 5 modes, 160-pt 2-panel Kahl-Jäckel GL + BS-CV Heston Little Trap,
+ * cancellation-free Hagan SABR + Breeden-Litzenberger arb diagnostic + LM calibration,
+ * strict negative-vol/negative-price & zero-weight guards, and pre-touched buffers outside timer.
  */
 
 #include "smile_io.h"
@@ -9,15 +10,19 @@
 
 static const double INV_SQRT_2 = 0.70710678118654752440084436210485;
 
+static inline int is_finite_le0(double x) {
+    return is_finite_f64(x) && x <= 0.0;
+}
+
+static inline int is_finite_lt0(double x) {
+    return is_finite_f64(x) && x < 0.0;
+}
+
 static inline double norm_cdf_scalar(double z) {
     return 0.5 * erfc(-z * INV_SQRT_2);
 }
 
 static inline double bs76_call_scalar(double F, double K, double T, double df, double sigma) {
-    if (sigma <= 0.0) {
-        double d = F - K;
-        return df * (d > 0.0 ? d : 0.0);
-    }
     double s = sigma * sqrt(T);
     double d1 = (log(F / K) + 0.5 * s * s) / s;
     double d2 = d1 - s;
@@ -37,16 +42,21 @@ static inline double sabr_hagan_iv_scalar(
     double a_den = 1.0 + (omb2 / 24.0) * y2 + (omb2 * omb2 / 1920.0) * (y2 * y2);
 
     double z = (nu / alpha) * fk_pow * y;
+    double sq = sqrt(1.0 - 2.0 * rho * z + z * z);
+    double omr = 1.0 - rho;
+    double sqp1 = sq + 1.0;
+    double wz = (2.0 * omr + z * (1.0 + (z - 2.0 * rho) / sqp1)) / (omr * sqp1);
+    double w = z * wz;
     double z_over_x;
-    if (fabs(z) < 1e-4) {
-        double r2 = rho * rho;
-        double den = 1.0 + z * (0.5 * rho + z * ((3.0 * r2 - 1.0) / 6.0 + z * (rho * (5.0 * r2 - 3.0) / 8.0)));
-        z_over_x = 1.0 / den;
+    if (fabs(w) < 0.15) {
+        double two_pw = 2.0 + w;
+        double s = w / two_pw;
+        double s2 = s * s;
+        double poly = 1.0 + s2 * ((1.0 / 3.0) + s2 * ((1.0 / 5.0) + s2 * ((1.0 / 7.0) + s2 * ((1.0 / 9.0) + s2 * (1.0 / 11.0)))));
+        z_over_x = two_pw / (2.0 * wz * poly);
     } else {
-        double sq = sqrt(1.0 - 2.0 * rho * z + z * z);
-        double arg = (sq + z - rho) / (1.0 - rho);
-        double xz = log(arg);
-        z_over_x = z / xz;
+        double arg = (sq + z - rho) / omr;
+        z_over_x = z / log(arg);
     }
 
     double c1 = (omb2 * alpha * alpha) / (24.0 * fk_pow2);
@@ -55,10 +65,10 @@ static inline double sabr_hagan_iv_scalar(
     return (alpha / (fk_pow * a_den)) * z_over_x * (1.0 + T * (c1 + c2 + c3));
 }
 
-static uint64_t eval_sabr_smile_scalar(
+static int eval_sabr_smile_scalar(
     const double *K_arr, uint64_t n,
     double F, double T, double r, double alpha, double beta, double rho, double nu, double dk_fd,
-    double *out4
+    double *out4, uint64_t *out_n_arb
 ) {
     double df = exp(-r * T);
     double erT = exp(r * T);
@@ -70,12 +80,18 @@ static uint64_t eval_sabr_smile_scalar(
         if (h > h_cap) h = h_cap;
 
         double sig0 = sabr_hagan_iv_scalar(F, K, T, alpha, beta, rho, nu);
+        if (is_finite_le0(sig0)) return EXIT_DOMAIN_ERR;
         double sigm = sabr_hagan_iv_scalar(F, K - h, T, alpha, beta, rho, nu);
+        if (is_finite_le0(sigm)) return EXIT_DOMAIN_ERR;
         double sigp = sabr_hagan_iv_scalar(F, K + h, T, alpha, beta, rho, nu);
+        if (is_finite_le0(sigp)) return EXIT_DOMAIN_ERR;
 
         double c0 = bs76_call_scalar(F, K, T, df, sig0);
+        if (is_finite_lt0(c0)) return EXIT_DOMAIN_ERR;
         double cm = bs76_call_scalar(F, K - h, T, df, sigm);
+        if (is_finite_lt0(cm)) return EXIT_DOMAIN_ERR;
         double cp = bs76_call_scalar(F, K + h, T, df, sigp);
+        if (is_finite_lt0(cp)) return EXIT_DOMAIN_ERR;
 
         double bl_dens = erT * (cp - 2.0 * c0 + cm) / (h * h);
         double flag = (bl_dens < -1e-14) ? 1.0 : 0.0;
@@ -86,7 +102,8 @@ static uint64_t eval_sabr_smile_scalar(
         out4[4 * i + 2] = bl_dens;
         out4[4 * i + 3] = flag;
     }
-    return n_arb;
+    *out_n_arb = n_arb;
+    return EXIT_OK;
 }
 
 static int solve_3x3(double A[3][3], const double b[3], double x[3]) {
@@ -161,7 +178,7 @@ static inline double clamp_d(double v, double lo, double hi) {
     return v;
 }
 
-static void calib_sabr_one_scalar(
+static int calib_sabr_one_scalar(
     const double *K_arr, const double *iv_mkt, const double *w_arr, uint64_t n,
     double F, double T, double r, double beta,
     double alpha, double rho, double nu, double dk_fd, uint64_t max_iter,
@@ -232,13 +249,16 @@ static void calib_sabr_one_scalar(
             double dsse = sse - new_sse;
             alpha = na; rho = nr; nu = nn; sse = new_sse;
             lam = fmax(lam / 3.0, 1e-12);
-            if (rel_step < 1e-10 || dsse < 1e-20) break;
+            if (rel_step < 1e-8 || dsse < 1e-14 * sse) break;
         } else {
             lam = fmin(lam * 5.0, 1e12);
         }
     }
 
-    uint64_t n_arb = eval_sabr_smile_scalar(K_arr, n, F, T, r, alpha, beta, rho, nu, dk_fd, out_smile4);
+    uint64_t n_arb = 0;
+    int rc = eval_sabr_smile_scalar(K_arr, n, F, T, r, alpha, beta, rho, nu, dk_fd, out_smile4, &n_arb);
+    if (rc != EXIT_OK) return rc;
+
     double sum_w = 0.0, w_sse = 0.0, max_err = 0.0;
     for (uint64_t i = 0; i < n; ++i) {
         double err = fabs(out_smile4[4 * i] - iv_mkt[i]);
@@ -249,11 +269,12 @@ static void calib_sabr_one_scalar(
     summary8[0] = alpha;
     summary8[1] = rho;
     summary8[2] = nu;
-    summary8[3] = sqrt(w_sse / (sum_w > 0.0 ? sum_w : 1.0));
+    summary8[3] = sqrt(w_sse / sum_w);
     summary8[4] = max_err;
     summary8[5] = (double)it_done;
     summary8[6] = (double)n_arb;
     summary8[7] = 0.0;
+    return EXIT_OK;
 }
 
 static void heston_stage_a_scalar(
@@ -365,7 +386,7 @@ static void heston_eval_strikes_scalar(
     }
 }
 
-static void calib_heston_one_scalar(
+static int calib_heston_one_scalar(
     double F, double T, double df,
     const double *K_arr, const double *C_mkt, const double *w_arr,
     const double *k_log, const double *s_scale,
@@ -466,17 +487,28 @@ static void calib_heston_one_scalar(
         }
     }
 
-    memcpy(prices_out, work_p0, n_k * sizeof(double));
     double sum_w = 0.0;
-    for (uint64_t m = 0; m < n_k; ++m) sum_w += w_arr[m];
+    for (uint64_t m = 0; m < n_k; ++m) {
+        if (is_finite_lt0(work_p0[m])) return EXIT_DOMAIN_ERR;
+        prices_out[m] = work_p0[m];
+        sum_w += w_arr[m];
+    }
     summary8[0] = th[0];
     summary8[1] = th[1];
     summary8[2] = th[2];
     summary8[3] = th[3];
     summary8[4] = th[4];
-    summary8[5] = sqrt(sse / (sum_w > 0.0 ? sum_w : 1.0));
+    summary8[5] = sqrt(sse / sum_w);
     summary8[6] = 2.0 * th[1] * th[2] - th[3] * th[3];
     summary8[7] = (double)it_done;
+    return EXIT_OK;
+}
+
+static inline void *alloc_pretouched(size_t bytes) {
+    if (bytes > (size_t)MAX_OUTPUT_BYTES) return NULL;
+    void *p = calloc(1, bytes);
+    if (p) memset(p, 0, bytes);
+    return p;
 }
 
 int main(int argc, char **argv) {
@@ -527,13 +559,14 @@ int main(int argc, char **argv) {
             if (!(K_arr[i] > 0.0)) { free(pin.buf); return EXIT_DOMAIN_ERR; }
         }
         out_bytes = HEADER_BYTES + (size_t)hdr.n_strikes * 4U * sizeof(double);
-        out_buf = (uint8_t *)calloc(1, out_bytes);
+        out_buf = (uint8_t *)alloc_pretouched(out_bytes);
         if (!out_buf) { free(pin.buf); return EXIT_MMAP_FAIL; }
         double *out_f64 = (double *)(out_buf + HEADER_BYTES);
 
         t0 = read_cntvct();
-        n_aux0 = eval_sabr_smile_scalar(K_arr, hdr.n_strikes, F, T, r, alpha, beta, rho, nu, dk_fd, out_f64);
+        rc = eval_sabr_smile_scalar(K_arr, hdr.n_strikes, F, T, r, alpha, beta, rho, nu, dk_fd, out_f64, &n_aux0);
         t1 = read_cntvct();
+        if (rc != EXIT_OK) { free(out_buf); free(pin.buf); return rc; }
 
         if (!check_all_finite(out_f64, (size_t)hdr.n_strikes * 4U)) {
             free(out_buf); free(pin.buf); return EXIT_NONFINITE_OUT;
@@ -552,15 +585,18 @@ int main(int argc, char **argv) {
             const double *K_arr = p + 8;
             const double *iv = K_arr + hdr.n_strikes;
             const double *w = iv + hdr.n_strikes;
+            double sum_w = 0.0;
             for (uint64_t i = 0; i < hdr.n_strikes; ++i) {
                 if (!(K_arr[i] > 0.0 && iv[i] > 0.0 && w[i] >= 0.0)) {
                     free(pin.buf); return EXIT_DOMAIN_ERR;
                 }
+                sum_w += w[i];
             }
+            if (!(sum_w > 0.0)) { free(pin.buf); return EXIT_DOMAIN_ERR; }
         }
         size_t out_per_b = 8U + 4U * (size_t)hdr.n_strikes;
         out_bytes = HEADER_BYTES + (size_t)hdr.n_batch * out_per_b * sizeof(double);
-        out_buf = (uint8_t *)calloc(1, out_bytes);
+        out_buf = (uint8_t *)alloc_pretouched(out_bytes);
         if (!out_buf) { free(pin.buf); return EXIT_MMAP_FAIL; }
         double *out_f64 = (double *)(out_buf + HEADER_BYTES);
 
@@ -571,11 +607,12 @@ int main(int argc, char **argv) {
             const double *iv = K_arr + hdr.n_strikes;
             const double *w = iv + hdr.n_strikes;
             double *ob = out_f64 + b * out_per_b;
-            calib_sabr_one_scalar(
+            rc = calib_sabr_one_scalar(
                 K_arr, iv, w, hdr.n_strikes,
                 p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], hdr.max_iter,
                 ob, ob + 8
             );
+            if (rc != EXIT_OK) { free(out_buf); free(pin.buf); return rc; }
             n_aux0 += (uint64_t)ob[6];
         }
         t1 = read_cntvct();
@@ -598,9 +635,12 @@ int main(int argc, char **argv) {
         const double *sv_a = th_a + n_p;
         const double *rh_a = sv_a + n_p;
         if (!(F > 0.0 && T > 0.0)) { free(pin.buf); return EXIT_DOMAIN_ERR; }
+        double sum_w_chk = 0.0;
         for (size_t m = 0; m < n_k; ++m) {
             if (!(K_arr[m] > 0.0 && w_arr[m] >= 0.0)) { free(pin.buf); return EXIT_DOMAIN_ERR; }
+            sum_w_chk += w_arr[m];
         }
+        if (!(sum_w_chk > 0.0)) { free(pin.buf); return EXIT_DOMAIN_ERR; }
         for (size_t p = 0; p < n_p; ++p) {
             if (!(v0_a[p] > 0.0 && ka_a[p] > 0.0 && th_a[p] > 0.0 &&
                   sv_a[p] > 0.0 && rh_a[p] > -1.0 && rh_a[p] < 1.0)) {
@@ -608,19 +648,23 @@ int main(int argc, char **argv) {
             }
         }
         int summary_only = (hdr.flags & 1U) != 0U;
-        size_t out_doubles = 4U * n_p + (summary_only ? 0U : (n_p * n_k));
+        uint64_t out_doubles_u64 = 4ULL * (uint64_t)n_p + (summary_only ? 0ULL : ((uint64_t)n_p * (uint64_t)n_k));
+        if (out_doubles_u64 > (MAX_OUTPUT_BYTES - HEADER_BYTES) / sizeof(double)) {
+            free(pin.buf); return EXIT_MMAP_FAIL;
+        }
+        size_t out_doubles = (size_t)out_doubles_u64;
         out_bytes = HEADER_BYTES + out_doubles * sizeof(double);
-        out_buf = (uint8_t *)calloc(1, out_bytes);
+        out_buf = (uint8_t *)alloc_pretouched(out_bytes);
         if (!out_buf) { free(pin.buf); return EXIT_MMAP_FAIL; }
         double *out_f64 = (double *)(out_buf + HEADER_BYTES);
         double *sum_out = out_f64;
         double *prc_out = summary_only ? NULL : (out_f64 + 4U * n_p);
 
-        double *k_log = (double *)malloc(n_k * sizeof(double));
-        double *s_scale = (double *)malloc(n_k * sizeof(double));
-        double *T_cos = (double *)malloc(n_k * QUAD_N * sizeof(double));
-        double *T_sin = (double *)malloc(n_k * QUAD_N * sizeof(double));
-        double *tmp_p = (double *)malloc(n_k * sizeof(double));
+        double *k_log = (double *)alloc_pretouched(n_k * sizeof(double));
+        double *s_scale = (double *)alloc_pretouched(n_k * sizeof(double));
+        double *T_cos = (double *)alloc_pretouched(n_k * QUAD_N * sizeof(double));
+        double *T_sin = (double *)alloc_pretouched(n_k * QUAD_N * sizeof(double));
+        double *tmp_p = (double *)alloc_pretouched(n_k * sizeof(double));
         if (!k_log || !s_scale || !T_cos || !T_sin || !tmp_p) {
             free(k_log); free(s_scale); free(T_cos); free(T_sin); free(tmp_p);
             free(out_buf); free(pin.buf); return EXIT_MMAP_FAIL;
@@ -641,7 +685,7 @@ int main(int argc, char **argv) {
                 ts[j] = sin(ang);
             }
         }
-        double inv_sw = (sum_w > 0.0) ? (1.0 / sum_w) : 1.0;
+        double inv_sw = 1.0 / sum_w;
 
         double phi_re[QUAD_N], phi_im[QUAD_N], v_bar;
         for (size_t p = 0; p < n_p; ++p) {
@@ -679,9 +723,12 @@ int main(int argc, char **argv) {
         const double *w_arr = C_mkt + n_k;
         const double *starts = w_arr + n_k;
         if (!(F > 0.0 && T > 0.0)) { free(pin.buf); return EXIT_DOMAIN_ERR; }
+        double sum_w_chk = 0.0;
         for (size_t m = 0; m < n_k; ++m) {
             if (!(K_arr[m] > 0.0 && w_arr[m] >= 0.0)) { free(pin.buf); return EXIT_DOMAIN_ERR; }
+            sum_w_chk += w_arr[m];
         }
+        if (!(sum_w_chk > 0.0)) { free(pin.buf); return EXIT_DOMAIN_ERR; }
         for (size_t s = 0; s < n_s; ++s) {
             const double *st = starts + 5U * s;
             if (!(st[0] > 0.0 && st[1] > 0.0 && st[2] > 0.0 && st[3] > 0.0 && st[4] > -1.0 && st[4] < 1.0)) {
@@ -690,18 +737,18 @@ int main(int argc, char **argv) {
         }
         size_t out_per_s = 8U + n_k;
         out_bytes = HEADER_BYTES + n_s * out_per_s * sizeof(double);
-        out_buf = (uint8_t *)calloc(1, out_bytes);
+        out_buf = (uint8_t *)alloc_pretouched(out_bytes);
         if (!out_buf) { free(pin.buf); return EXIT_MMAP_FAIL; }
         double *out_f64 = (double *)(out_buf + HEADER_BYTES);
 
-        double *k_log = (double *)malloc(n_k * sizeof(double));
-        double *s_scale = (double *)malloc(n_k * sizeof(double));
-        double *T_cos = (double *)malloc(n_k * QUAD_N * sizeof(double));
-        double *T_sin = (double *)malloc(n_k * QUAD_N * sizeof(double));
-        double *work_p0 = (double *)malloc(n_k * sizeof(double));
-        double *work_pp = (double *)malloc(n_k * sizeof(double));
-        double *work_pm = (double *)malloc(n_k * sizeof(double));
-        double *work_J = (double *)malloc(5U * n_k * sizeof(double));
+        double *k_log = (double *)alloc_pretouched(n_k * sizeof(double));
+        double *s_scale = (double *)alloc_pretouched(n_k * sizeof(double));
+        double *T_cos = (double *)alloc_pretouched(n_k * QUAD_N * sizeof(double));
+        double *T_sin = (double *)alloc_pretouched(n_k * QUAD_N * sizeof(double));
+        double *work_p0 = (double *)alloc_pretouched(n_k * sizeof(double));
+        double *work_pp = (double *)alloc_pretouched(n_k * sizeof(double));
+        double *work_pm = (double *)alloc_pretouched(n_k * sizeof(double));
+        double *work_J = (double *)alloc_pretouched(5U * n_k * sizeof(double));
         if (!k_log || !s_scale || !T_cos || !T_sin || !work_p0 || !work_pp || !work_pm || !work_J) {
             free(k_log); free(s_scale); free(T_cos); free(T_sin);
             free(work_p0); free(work_pp); free(work_pm); free(work_J);
@@ -723,11 +770,16 @@ int main(int argc, char **argv) {
         }
         for (size_t s = 0; s < n_s; ++s) {
             double *os = out_f64 + s * out_per_s;
-            calib_heston_one_scalar(
+            rc = calib_heston_one_scalar(
                 F, T, df, K_arr, C_mkt, w_arr, k_log, s_scale, T_cos, T_sin, n_k,
                 starts + 5U * s, hdr.max_iter, os, os + 8,
                 work_p0, work_pp, work_pm, work_J
             );
+            if (rc != EXIT_OK) {
+                free(k_log); free(s_scale); free(T_cos); free(T_sin);
+                free(work_p0); free(work_pp); free(work_pm); free(work_J);
+                free(out_buf); free(pin.buf); return rc;
+            }
         }
         t1 = read_cntvct();
 
@@ -744,7 +796,7 @@ int main(int argc, char **argv) {
         const double *xa = in_f64;
         const double *ya = in_f64 + n;
         out_bytes = HEADER_BYTES + 6U * n * sizeof(double);
-        out_buf = (uint8_t *)calloc(1, out_bytes);
+        out_buf = (uint8_t *)alloc_pretouched(out_bytes);
         if (!out_buf) { free(pin.buf); return EXIT_MMAP_FAIL; }
         double *out_f64 = (double *)(out_buf + HEADER_BYTES);
         t0 = read_cntvct();

@@ -26,7 +26,8 @@
 #define MAX_STRIKES     65536ULL
 #define MAX_BATCH       65536ULL
 #define MAX_ITER_LIMIT  200ULL
-#define MAX_INPUT_BYTES (64ULL * 1024ULL * 1024ULL)
+#define MAX_INPUT_BYTES  (64ULL * 1024ULL * 1024ULL)
+#define MAX_OUTPUT_BYTES (256ULL * 1024ULL * 1024ULL)
 
 #define EXIT_OK            0
 #define EXIT_BAD_ARGS      1
@@ -166,7 +167,12 @@ static inline int read_private_input(const char *in_path, const char *out_path, 
         off += (size_t)n;
     }
 
-    while (close(fd) < 0 && errno == EINTR) {
+    do {
+        rc = close(fd);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) {
+        free(buf);
+        return EXIT_IO_READ;
     }
 
     out->buf = buf;

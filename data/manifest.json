@@ -20,7 +20,7 @@
   "deribit_btc_chains": {
     "source": "Deribit Public API v2 (get_book_summary_by_currency?currency=BTC&kind=option)",
     "snapshot_utc": "2026-12-24T15:22:19Z",
-    "settlement_note": "Deribit BTC options are coin-settled (premiums quoted in BTC per 1 BTC underlying). `forward_equiv_usd = mark_price_coin * underlying_price_usd` is the forward-equivalent USD premium on the matched futures contract (`underlying_index`, Black-76 r = 0), distinct from Deribit's spot-index display value (`mark_price_coin * index_price`). All slices are grouped strictly by exact individual expiry date (zero multi-expiry pooling).",
+    "settlement_note": "Deribit BTC options are coin-settled (premiums quoted in BTC per 1 BTC underlying). Each individual expiry uses ONE canonical snapshot median futures forward (`forward`, Black-76 r = 0 on `underlying_index`) for OTM selection, `forward_equiv_usd = mark_price_coin * forward`, put-call parity `call_equiv_usd`, Black-76 IV inversion, and SABR/Heston calibration (eliminating mixed per-row forward drift; raw per-instrument `raw_underlying_price` is preserved for audit transparency). All slices are grouped strictly by exact individual expiry date (zero pooling).",
     "n_total_instruments": 1056,
     "n_selected_expiries": 3,
     "expiries": [
@@ -39,7 +39,7 @@
         "expiry_utc": "2027-09-24T08:00:00Z",
         "maturity_years": 0.7498433853373921,
         "days_to_expiry": 273.69,
-        "forward_usd": 50725.28,
+        "forward_usd": 50713.61,
         "n_strikes": 67,
         "strike_min": 15000.0,
         "strike_max": 220000.0
@@ -74,18 +74,18 @@
     },
     {
       "file": "data/deribit_btc_smiles.csv",
-      "size_bytes": 47397,
-      "sha256": "ed347cc9f9d9bf97e7c6226b7c195364ef79010e3d682ed2ede476333097bb90"
+      "size_bytes": 51359,
+      "sha256": "50da7c71c555eabb2aed6d1a632ce5c0308ac9299df899e97eb20d72c202c31d"
     },
     {
       "file": "data/oracle_reference.json",
-      "size_bytes": 5928,
-      "sha256": "eab90bb39d4cd17571e39b38b1c1c3ab992323dce11a21f54bf0fbf6ff66eb10"
+      "size_bytes": 10703,
+      "sha256": "e290200977bfd0e3cbd8ace2fdd4e73a3310442fe3592420ffe3cad784e0e6ad"
     },
     {
       "file": "data/benchmark_results.json",
-      "size_bytes": 8212,
-      "sha256": "1fdb3d53c19a05dc9d45f2832f9be90356b12bde9aef50682bea9acdac9ec67b"
+      "size_bytes": 13640,
+      "sha256": "96ac2a6a85849cadc25d6de2cfcc1f70d84ad80f16655eb59995d343f99cad1c"
     }
   ]
 }

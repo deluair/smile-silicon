@@ -18,49 +18,53 @@ import struct
 
 from silicon.arm64 import FP, LR, SP, Arm64Asm
 from silicon.neon_math import WS, vmov
+from silicon.quadrature_constants import QUAD_N
 
 # Workspace offsets [WS + off] (16 KiB arena, completely disjoint from WS_MATH 0x100..0x1BF)
 # Vector scratch slots for kernels using LDP/STP Q MUST stay <= 1008 (0x3F0)!
 WS_K_BASE = 0x1C0
-WS_K = [WS_K_BASE + 16 * i for i in range(48)]  # 0..31 in 0x1C0..0x3B0 (<= 944!); 40..47 in 0x440..0x4B0 (ldr_d/add_imm only)
+WS_K = [WS_K_BASE + 16 * i for i in range(36)]  # 0..35 in 0x1C0..0x3FF
 
-WS_SOLVE_MAT = 0x500  # up to 5x6 doubles = 240B (0x500..0x5EF)
-WS_SOLVE_X = 0x600    # 5 doubles = 40B (0x600..0x627)
+WS_SOLVE_MAT = 0x400  # up to 5x6 doubles = 240B (0x400..0x4EF)
+WS_SOLVE_X = 0x500    # 5 doubles = 40B (0x500..0x527)
 
-# Heston context struct in workspace [WS + 0x640..0x69F] (12 x 8B)
-HCTX_F = 0x640
-HCTX_T = 0x648
-HCTX_DF = 0x650
-HCTX_K_ARR = 0x658
-HCTX_K_LOG = 0x660
-HCTX_S_SCALE = 0x668
-HCTX_T_COS = 0x670
-HCTX_T_SIN = 0x678
-HCTX_N_K = 0x680
-HCTX_C_MKT = 0x688
-HCTX_W_ARR = 0x690
-HCTX_SQRT_T = 0x698
+# Heston context struct in workspace [WS + 0x540..0x59F] (12 x 8B)
+HCTX_F = 0x540
+HCTX_T = 0x548
+HCTX_DF = 0x550
+HCTX_K_ARR = 0x558
+HCTX_K_LOG = 0x560
+HCTX_S_SCALE = 0x568
+HCTX_T_COS = 0x570
+HCTX_T_SIN = 0x578
+HCTX_N_K = 0x580
+HCTX_C_MKT = 0x588
+HCTX_W_ARR = 0x590
+HCTX_SQRT_T = 0x598
 
-# 64-node Heston CF arrays in L1 workspace (16-byte aligned, 512B each)
-WS_PHI_RE = 0x800  # 0x800..0x9FF
-WS_PHI_IM = 0xA00  # 0xA00..0xBFF
+# Heston LM & SABR scratch [WS + 0x5C0..0x7FF] (all <= 0xFFF for 12-bit add_imm!)
+WS_HLM_TH = 0x5C0    # 5 doubles (40B)
+WS_HLM_CAND = 0x5F0  # 5 doubles (40B)
+WS_HLM_TMP = 0x620   # 5 doubles (40B)
+WS_HLM_H = 0x660     # 5x5 doubles = 200B (0x660..0x727)
+WS_HLM_G = 0x730     # 5 doubles = 40B (0x730..0x757)
+WS_HLM_P0 = 0x760    # ptr
+WS_HLM_PP = 0x768    # ptr
+WS_HLM_PM = 0x770    # ptr
+WS_HLM_J = 0x778     # ptr
+WS_HLM_SUM = 0x780   # ptr
+WS_HLM_POUT = 0x788  # ptr
+WS_HLM_MAXIT = 0x790 # u64
+WS_HLM_SSE = 0x798   # f64
+WS_HLM_LAM = 0x7A0   # f64
+WS_HLM_IT = 0x7A8    # u64
+WS_SABR_PBUF = 0x7B0 # 8 doubles (64B: 0x7B0..0x7EF)
+WS_HLM_TP = 0x7F0    # f64
+WS_HLM_TM = 0x7F8    # f64
 
-# Heston LM scratch [WS + 0xC00..0xFFF]
-WS_HLM_TH = 0xC00    # 5 doubles (40B)
-WS_HLM_CAND = 0xC30  # 5 doubles (40B)
-WS_HLM_TMP = 0xC60   # 5 doubles (40B)
-WS_HLM_H = 0xD00     # 5x5 doubles = 200B (0xD00..0xDC7)
-WS_HLM_G = 0xDE0     # 5 doubles = 40B (0xDE0..0xE07)
-WS_HLM_P0 = 0xE20    # ptr
-WS_HLM_PP = 0xE28    # ptr
-WS_HLM_PM = 0xE30    # ptr
-WS_HLM_J = 0xE38     # ptr
-WS_HLM_SUM = 0xE40   # ptr
-WS_HLM_POUT = 0xE48  # ptr
-WS_HLM_MAXIT = 0xE50 # u64
-WS_HLM_SSE = 0xE58   # f64
-WS_HLM_LAM = 0xE60   # f64
-WS_HLM_IT = 0xE68    # u64
+# 160-node Heston CF arrays in L1 workspace (16-byte aligned, 1280B each; base <= 0xFFF!)
+WS_PHI_RE = 0x800  # 0x800..0xCFF
+WS_PHI_IM = 0xD00  # 0xD00..0x11FF
 
 
 def emit_kernel_rodata(asm: Arm64Asm) -> None:
@@ -90,10 +94,43 @@ def emit_kernel_rodata(asm: Arm64Asm) -> None:
         tbl.extend(struct.pack("<dd", v, v))
     asm.add_rodata("c_kconst", bytes(tbl), align=16)
 
+    # Cancellation-free SABR log1p table `c_sabr_log1p` (16-byte stride):
+    # [0]=0.15, [16]=1/3, [32]=1/5, [48]=1/7, [64]=1/9, [80]=1/11
+    sabr_l1p = bytearray()
+    for v in (0.15, 1.0 / 3.0, 1.0 / 5.0, 1.0 / 7.0, 1.0 / 9.0, 1.0 / 11.0):
+        sabr_l1p.extend(struct.pack("<dd", v, v))
+    asm.add_rodata("c_sabr_log1p", bytes(sabr_l1p), align=16)
+
     # Heston LM bounds & step sizes (5 doubles each, 8-byte aligned)
     asm.add_rodata("c_hlm_lo", struct.pack("<5d", 1e-4, 0.05, 1e-4, 0.02, -0.995), align=8)
     asm.add_rodata("c_hlm_hi", struct.pack("<5d", 4.0, 25.0, 4.0, 4.0, 0.995), align=8)
     asm.add_rodata("c_hlm_eps", struct.pack("<5d", 1e-5, 1e-4, 1e-5, 1e-4, 1e-4), align=8)
+
+
+def emit_check_finite_bound_2d(
+    asm: Arm64Asm, vreg: int, *, strict_pos: bool, fail_lbl: str, tag: str
+) -> None:
+    """Jump to `fail_lbl` if either lane of `vreg` is FINITE and violates >0 (or >=0).
+
+    Non-finite values (+Inf, -Inf, NaN) pass through untouched so the post-compute
+    `_check_all_finite` guard catches them with exact EXIT_NONFINITE_OUT (8).
+    Clobbers: x9, x10, d15.
+    """
+    pass_cond = "hi" if strict_pos else "pl"
+    for lane in (0, 1):
+        dreg = vreg if lane == 0 else 15
+        if lane == 1:
+            asm.dup_d_elem1(15, vreg)
+        ok_lbl = f"_chkfb_{tag}_{lane}"
+        asm.fcmp_d_zero(dreg)
+        asm.b_cond(pass_cond, ok_lbl)
+        asm.fmov_x_d(9, dreg)
+        asm.mov_imm64(10, 0x7FF0000000000000)
+        asm.and_reg(9, 9, 10)
+        asm.cmp(9, 10)
+        asm.b_cond("eq", ok_lbl)
+        asm.b(fail_lbl)
+        asm.label(ok_lbl)
 
 
 def emit_check_all_finite(asm: Arm64Asm, fn_label: str = "_check_all_finite") -> None:
@@ -203,6 +240,7 @@ def emit_bs76_call_2d(asm: Arm64Asm, fn_label: str = "_bs76_call_2d") -> None:
 def emit_sabr_iv_precomp_2d(asm: Arm64Asm, fn_label: str = "_sabr_iv_precomp_2d") -> None:
     """Fast 2-wide Hagan SABR IV taking precomputed (y=ln(F/K), fk_pow=(FK)^{(1-b)/2}, a_den).
 
+    Uses cancellation-free exact-at-zero rationalized log1p for |w| < 0.15 (< 1e-15 near ATM).
     ZERO ln(F/K), ZERO ln(F*K), ZERO exp calls — ONLY ONE _ln_2d!
     Input:  v0=y, v1=fk_pow, v2=a_den, v3=T, v4=alpha, v5=beta, v6=rho, v7=nu
     Output: v0=sigma_sabr
@@ -210,8 +248,8 @@ def emit_sabr_iv_precomp_2d(asm: Arm64Asm, fn_label: str = "_sabr_iv_precomp_2d"
     """
     asm.label(fn_label)
     asm.stp_pre(FP, LR, SP, -16)
-    asm.sub_imm(SP, SP, 144)
-    # [0]=y, [16]=fk_pow, [32]=a_den, [48]=T, [64]=alpha, [80]=beta, [96]=rho, [112]=nu, [128]=z
+    asm.sub_imm(SP, SP, 160)
+    # [0]=y, [16]=fk_pow, [32]=a_den, [48]=T, [64]=alpha, [80]=beta, [96]=rho, [112]=nu, [128]=z, [144]=sq
     asm.stp_q(0, 1, SP, 0)
     asm.stp_q(2, 3, SP, 32)
     asm.stp_q(4, 5, SP, 64)
@@ -223,54 +261,76 @@ def emit_sabr_iv_precomp_2d(asm: Arm64Asm, fn_label: str = "_sabr_iv_precomp_2d"
     asm.fmul_2d(8, 8, 0)           # z
     asm.str_q(8, SP, 128)
 
-    # arg = (sqrt(1 - 2*rho*z + z^2) + z - rho) / (1 - rho)
+    # sq = sqrt(1 - 2*rho*z + z^2); arg = (sq + z - rho) / (1 - rho)
     asm.adr(9, "c_kconst")
     asm.ldp_q(16, 17, 9, 32)       # 1.0, 2.0
     asm.fmul_2d(2, 17, 6)          # 2*rho
     vmov(asm, 3, 16)
     asm.fmls_2d(3, 2, 8)
     asm.fmla_2d(3, 8, 8)
-    asm.fsqrt_2d(3, 3)
+    asm.fsqrt_2d(3, 3)             # sq
+    asm.str_q(3, SP, 144)
     asm.fadd_2d(3, 3, 8)
     asm.fsub_2d(3, 3, 6)
     asm.fsub_2d(4, 16, 6)
     asm.fdiv_2d(0, 3, 4)
     asm.bl("_ln_2d")               # v0 = x(z)
 
+    # Cancellation-free exact-at-zero z/x(z):
+    # wz = (2*(1-rho) + z*(1 + (z - 2*rho)/(sq + 1))) / ((1-rho)*(sq + 1)), w = z*wz
     asm.adr(9, "c_kconst")
-    asm.ldp_q(16, 17, 9, 16)       # 0.5, 1.0
-    asm.ldr_q(18, 9, 112)          # 1e-4
-    asm.ldp_q(19, 20, 9, 128)      # 3.0, 5.0
-    asm.ldp_q(21, 22, 9, 160)      # 1/6, 0.125
-
+    asm.ldp_q(17, 18, 9, 32)       # 1.0, 2.0
     asm.ldr_q(1, SP, 128)          # z
-    asm.ldp_q(5, 7, SP, 96)        # rho, nu
-    asm.fabs_2d(2, 1)
-    asm.fcmgt_2d(15, 18, 2)        # m_small
+    asm.ldr_q(5, SP, 96)           # rho
+    asm.ldr_q(6, SP, 144)          # sq
 
+    asm.fsub_2d(4, 17, 5)          # 1 - rho
+    asm.fadd_2d(7, 6, 17)          # sq + 1
+    asm.fmul_2d(8, 18, 5)          # 2*rho
+    asm.fsub_2d(8, 1, 8)           # z - 2*rho
+    asm.fdiv_2d(8, 8, 7)           # (z - 2*rho)/(sq + 1)
+    asm.fadd_2d(8, 8, 17)          # 1 + (z - 2*rho)/(sq + 1)
+    asm.fmul_2d(10, 18, 4)         # 2*(1 - rho)
+    asm.fmla_2d(10, 1, 8)          # 2*(1-rho) + z*(...)
+    asm.fmul_2d(11, 4, 7)          # (1 - rho)*(sq + 1)
+    asm.fdiv_2d(8, 10, 11)         # v8 = wz
+    asm.fmul_2d(10, 1, 8)          # v10 = w = z * wz
+
+    asm.adr(10, "c_sabr_log1p")
+    asm.ldr_q(19, 10, 0)           # 0.15
+    asm.fabs_2d(2, 10)             # |w|
+    asm.fcmgt_2d(15, 19, 2)        # m_small = (|w| < 0.15)
+
+    # Regular branch: zx_reg = z / (m_small ? 1.0 : x(z))
     vmov(asm, 3, 15)
     asm.bsl_v16b(3, 17, 0)
     asm.fdiv_2d(3, 1, 3)           # zx_reg
 
-    asm.fmul_2d(4, 5, 5)           # r2
-    asm.fmul_2d(6, 20, 4)
-    asm.fsub_2d(6, 6, 19)
-    asm.fmul_2d(6, 6, 5)
-    asm.fmul_2d(6, 6, 22)          # t3
-    asm.fmul_2d(10, 19, 4)
-    asm.fsub_2d(10, 10, 17)
-    asm.fmul_2d(10, 10, 21)        # t2
-    asm.fmul_2d(8, 16, 5)          # t1
-    asm.fmla_2d(10, 1, 6)
-    asm.fmla_2d(8, 1, 10)
-    vmov(asm, 10, 17)
-    asm.fmla_2d(10, 1, 8)
-    asm.fdiv_2d(10, 17, 10)        # zx_small
+    # Small-|w| branch: s = w/(2+w), poly = 1 + s2*(1/3 + s2*(1/5 + s2*(1/7 + s2*(1/9 + s2/11))))
+    # zx_small = (2 + w) / (2 * wz * poly)
+    asm.fadd_2d(11, 18, 10)        # 2 + w
+    asm.fdiv_2d(12, 10, 11)        # s
+    asm.fmul_2d(12, 12, 12)        # s2
+    asm.ldp_q(20, 21, 10, 16)      # 1/3, 1/5
+    asm.ldp_q(22, 23, 10, 48)      # 1/7, 1/9
+    asm.ldr_q(13, 10, 80)          # 1/11
+    asm.fmla_2d(23, 12, 13)        # 1/9 + s2/11
+    asm.fmla_2d(22, 12, 23)        # 1/7 + s2*(...)
+    asm.fmla_2d(21, 12, 22)        # 1/5 + s2*(...)
+    asm.fmla_2d(20, 12, 21)        # 1/3 + s2*(...)
+    vmov(asm, 13, 17)              # 1.0
+    asm.fmla_2d(13, 12, 20)        # poly
+    asm.fmul_2d(13, 13, 8)         # wz * poly
+    asm.fmul_2d(13, 13, 18)        # 2 * wz * poly
+    asm.fdiv_2d(10, 11, 13)        # zx_small
     asm.bsl_v16b(15, 10, 3)        # z_over_x
 
     asm.ldr_q(10, SP, 16)          # fk_pow
     asm.ldp_q(21, 2, SP, 32)       # a_den, T
     asm.ldp_q(3, 6, SP, 64)        # alpha, beta
+    asm.ldr_q(7, SP, 112)          # nu
+    asm.fmul_2d(4, 5, 5)           # r2 = rho^2
+    asm.ldr_q(19, 9, 128)          # 3.0
     asm.fsub_2d(11, 17, 6)         # omb
     asm.fmul_2d(12, 11, 11)        # omb2
     asm.ldr_q(18, 9, 80)           # 1/24
@@ -300,23 +360,23 @@ def emit_sabr_iv_precomp_2d(asm: Arm64Asm, fn_label: str = "_sabr_iv_precomp_2d"
     asm.fmul_2d(14, 14, 15)
     asm.fmul_2d(0, 14, 0)
 
-    asm.add_imm(SP, SP, 144)
+    asm.add_imm(SP, SP, 160)
     asm.ldp_post(FP, LR, SP, 16)
     asm.ret()
 
 
 def emit_sabr_iv_2d(asm: Arm64Asm, fn_label: str = "_sabr_iv_2d") -> None:
-    """Vectorized 2-wide Hagan et al. (2002) SABR IV + smooth 4th-order Taylor ATM limit.
+    """Vectorized 2-wide Hagan et al. (2002) SABR IV + exact-at-zero cancellation-free log1p.
 
     Input:  v0=F, v1=K, v2=T, v3=alpha, v4=beta, v5=rho, v6=nu
     Output: v0=sigma_sabr
-    Preserves x19-x28, v24-v31. Zero 0/0 cancellation at F==K or |F/K-1|=1e-10!
+    Preserves x19-x28, v24-v31. Zero 0/0 cancellation at F==K or anywhere near ATM!
     """
     asm.label(fn_label)
     asm.stp_pre(FP, LR, SP, -16)
-    asm.sub_imm(SP, SP, 160)
+    asm.sub_imm(SP, SP, 176)
     # [0]=F, [16]=K, [32]=T, [48]=alpha, [64]=beta, [80]=rho, [96]=nu,
-    # [112]=y, [128]=fk_pow, [144]=z
+    # [112]=y, [128]=fk_pow, [144]=z, [160]=sq
     asm.stp_q(0, 1, SP, 0)
     asm.stp_q(2, 3, SP, 32)
     asm.stp_q(4, 5, SP, 64)
@@ -347,7 +407,7 @@ def emit_sabr_iv_2d(asm: Arm64Asm, fn_label: str = "_sabr_iv_2d") -> None:
     asm.fmul_2d(1, 1, 7)           # v1 = z
     asm.str_q(1, SP, 144)          # save z
 
-    # Regular branch arg = (sqrt(1 - 2*rho*z + z^2) + z - rho) / (1 - rho)
+    # sq = sqrt(1 - 2*rho*z + z^2); arg = (sq + z - rho) / (1 - rho)
     asm.adr(9, "c_kconst")
     asm.ldp_q(16, 17, 9, 32)       # 1.0, 2.0
     asm.ldr_q(5, SP, 80)           # rho
@@ -356,47 +416,56 @@ def emit_sabr_iv_2d(asm: Arm64Asm, fn_label: str = "_sabr_iv_2d") -> None:
     asm.fmls_2d(3, 2, 1)           # 1 - 2*rho*z
     asm.fmla_2d(3, 1, 1)           # 1 - 2*rho*z + z^2
     asm.fsqrt_2d(3, 3)             # sq
+    asm.str_q(3, SP, 160)
     asm.fadd_2d(3, 3, 1)           # sq + z
     asm.fsub_2d(3, 3, 5)           # sq + z - rho
     asm.fsub_2d(4, 16, 5)          # 1 - rho
     asm.fdiv_2d(0, 3, 4)           # arg
     asm.bl("_ln_2d")               # v0 = x(z)
 
-    # Combine Taylor small-|z| (< 1e-4) and regular z / x(z) branchlessly!
+    # Cancellation-free exact-at-zero z/x(z) for |w| < 0.15
     asm.adr(9, "c_kconst")
-    asm.ldp_q(16, 17, 9, 16)       # 0.5, 1.0
-    asm.ldr_q(18, 9, 112)          # 1e-4
-    asm.ldp_q(19, 20, 9, 128)      # 3.0, 5.0
-    asm.ldp_q(21, 22, 9, 160)      # 1/6, 0.125
-
+    asm.ldp_q(17, 18, 9, 32)       # 1.0, 2.0
     asm.ldr_q(1, SP, 144)          # z
     asm.ldr_q(5, SP, 80)           # rho
-    asm.fabs_2d(2, 1)              # |z|
-    asm.fcmgt_2d(15, 18, 2)        # m_small = (|z| < 1e-4)
+    asm.ldr_q(6, SP, 160)          # sq
 
-    # Regular zx_reg = z / (m_small ? 1.0 : x(z))
+    asm.fsub_2d(4, 17, 5)          # 1 - rho
+    asm.fadd_2d(7, 6, 17)          # sq + 1
+    asm.fmul_2d(8, 18, 5)          # 2*rho
+    asm.fsub_2d(8, 1, 8)           # z - 2*rho
+    asm.fdiv_2d(8, 8, 7)
+    asm.fadd_2d(8, 8, 17)
+    asm.fmul_2d(10, 18, 4)
+    asm.fmla_2d(10, 1, 8)
+    asm.fmul_2d(11, 4, 7)
+    asm.fdiv_2d(8, 10, 11)         # wz
+    asm.fmul_2d(10, 1, 8)          # w = z * wz
+
+    asm.adr(10, "c_sabr_log1p")
+    asm.ldr_q(19, 10, 0)           # 0.15
+    asm.fabs_2d(2, 10)
+    asm.fcmgt_2d(15, 19, 2)        # m_small = (|w| < 0.15)
+
     vmov(asm, 3, 15)
     asm.bsl_v16b(3, 17, 0)
     asm.fdiv_2d(3, 1, 3)           # zx_reg
 
-    # Taylor denom = 1 + z*(0.5*rho + z*((3*r2 - 1)/6 + z*(rho*(5*r2 - 3)/8)))
-    asm.fmul_2d(4, 5, 5)           # r2
-    asm.fmul_2d(6, 20, 4)          # 5*r2
-    asm.fsub_2d(6, 6, 19)          # 5*r2 - 3
-    asm.fmul_2d(6, 6, 5)           # rho*(5*r2 - 3)
-    asm.fmul_2d(6, 6, 22)          # t3
-
-    asm.fmul_2d(7, 19, 4)          # 3*r2
-    asm.fsub_2d(7, 7, 17)          # 3*r2 - 1
-    asm.fmul_2d(7, 7, 21)          # t2
-
-    asm.fmul_2d(8, 16, 5)          # t1 = 0.5*rho
-    asm.fmla_2d(7, 1, 6)           # t2 + z*t3
-    asm.fmla_2d(8, 1, 7)           # t1 + z*(...)
-    vmov(asm, 10, 17)              # 1.0
-    asm.fmla_2d(10, 1, 8)          # den_small
-    asm.fdiv_2d(10, 17, 10)        # zx_small = 1 / den_small
-
+    asm.fadd_2d(11, 18, 10)        # 2 + w
+    asm.fdiv_2d(12, 10, 11)        # s
+    asm.fmul_2d(12, 12, 12)        # s2
+    asm.ldp_q(20, 21, 10, 16)      # 1/3, 1/5
+    asm.ldp_q(22, 23, 10, 48)      # 1/7, 1/9
+    asm.ldr_q(13, 10, 80)          # 1/11
+    asm.fmla_2d(23, 12, 13)
+    asm.fmla_2d(22, 12, 23)
+    asm.fmla_2d(21, 12, 22)
+    asm.fmla_2d(20, 12, 21)
+    vmov(asm, 13, 17)
+    asm.fmla_2d(13, 12, 20)
+    asm.fmul_2d(13, 13, 8)
+    asm.fmul_2d(13, 13, 18)
+    asm.fdiv_2d(10, 11, 13)        # zx_small
     asm.bsl_v16b(15, 10, 3)        # v15 = z_over_x
 
     # Assemble full Hagan formula
@@ -404,6 +473,8 @@ def emit_sabr_iv_2d(asm: Arm64Asm, fn_label: str = "_sabr_iv_2d") -> None:
     asm.ldr_q(6, SP, 64)           # beta
     asm.ldr_q(7, SP, 96)           # nu
     asm.ldp_q(8, 10, SP, 112)      # y, fk_pow
+    asm.fmul_2d(4, 5, 5)           # r2 = rho^2
+    asm.ldr_q(19, 9, 128)          # 3.0
 
     asm.fsub_2d(11, 17, 6)         # omb = 1 - beta
     asm.fmul_2d(12, 11, 11)        # omb2
@@ -448,7 +519,7 @@ def emit_sabr_iv_2d(asm: Arm64Asm, fn_label: str = "_sabr_iv_2d") -> None:
     asm.fmul_2d(14, 14, 15)
     asm.fmul_2d(0, 14, 0)
 
-    asm.add_imm(SP, SP, 160)
+    asm.add_imm(SP, SP, 176)
     asm.ldp_post(FP, LR, SP, 16)
     asm.ret()
 
@@ -530,18 +601,20 @@ def emit_eval_sabr_smile(asm: Arm64Asm, fn_label: str = "_eval_sabr_smile") -> N
     asm.fmul_2d(29, 25, 28)
     asm.fmin_2d(29, 29, 24)
 
-    # 1. Center K: sig0 -> v30, c0 -> WS_K[0]
+    # 1. Center K: sig0 -> v30, c0 -> v31 (reject finite sig <= 0 or call < 0!)
     asm.ldp_q(0, 2, SP, 0)         # F, T
     vmov(asm, 1, 28)               # K
     asm.ldp_q(3, 4, SP, 80)        # alpha, beta
     asm.ldp_q(5, 6, SP, 112)       # rho, nu
     asm.bl("_sabr_iv_2d")
+    emit_check_finite_bound_2d(asm, 0, strict_pos=True, fail_lbl="_fail_domain", tag="sabr_s0")
     vmov(asm, 30, 0)               # v30 = sig0 (preserved!)
     vmov(asm, 4, 0)
     asm.ldr_q(0, SP, 0)            # F
     vmov(asm, 1, 28)               # K
     asm.ldp_q(2, 3, SP, 32)        # sqrtT, df
     asm.bl("_bs76_call_2d")
+    emit_check_finite_bound_2d(asm, 0, strict_pos=False, fail_lbl="_fail_domain", tag="sabr_c0")
     vmov(asm, 31, 0)               # v31 = c0 (preserved!)
 
     # 2. K - h: sigm -> cm -> WS_K[0]
@@ -550,11 +623,13 @@ def emit_eval_sabr_smile(asm: Arm64Asm, fn_label: str = "_eval_sabr_smile") -> N
     asm.ldp_q(3, 4, SP, 80)
     asm.ldp_q(5, 6, SP, 112)
     asm.bl("_sabr_iv_2d")
+    emit_check_finite_bound_2d(asm, 0, strict_pos=True, fail_lbl="_fail_domain", tag="sabr_sm")
     vmov(asm, 4, 0)
     asm.ldr_q(0, SP, 0)
     asm.fsub_2d(1, 28, 29)
     asm.ldp_q(2, 3, SP, 32)
     asm.bl("_bs76_call_2d")
+    emit_check_finite_bound_2d(asm, 0, strict_pos=False, fail_lbl="_fail_domain", tag="sabr_cm")
     asm.str_q(0, WS, WS_K[0])      # save cm
 
     # 3. K + h: sigp -> cp -> v0
@@ -563,11 +638,13 @@ def emit_eval_sabr_smile(asm: Arm64Asm, fn_label: str = "_eval_sabr_smile") -> N
     asm.ldp_q(3, 4, SP, 80)
     asm.ldp_q(5, 6, SP, 112)
     asm.bl("_sabr_iv_2d")
+    emit_check_finite_bound_2d(asm, 0, strict_pos=True, fail_lbl="_fail_domain", tag="sabr_sp")
     vmov(asm, 4, 0)
     asm.ldr_q(0, SP, 0)
     asm.fadd_2d(1, 28, 29)
     asm.ldp_q(2, 3, SP, 32)
     asm.bl("_bs76_call_2d")        # v0 = cp
+    emit_check_finite_bound_2d(asm, 0, strict_pos=False, fail_lbl="_fail_domain", tag="sabr_cp")
 
     # bl_dens = erT * (cp + cm - 2*c0) / (h*h)
     asm.ldr_q(1, WS, WS_K[0])      # cm
@@ -1235,10 +1312,12 @@ def emit_calib_sabr_one(asm: Arm64Asm, fn_label: str = "_calib_sabr_one") -> Non
     asm.fmax_d(0, 0, 2)
     asm.str_d(0, SP, 80)
 
-    asm.ldr_d(1, 9, 464)     # 1e-10
+    asm.ldr_d(1, 9, 496)     # 1e-8
     asm.fcmp_d(4, 1)
     asm.b_cond("lt", lm_done)
-    asm.ldr_d(1, 9, 480)     # 1e-20
+    asm.ldr_d(1, 9, 192)     # 1e-14
+    asm.ldr_d(2, SP, 72)     # new sse
+    asm.fmul_d(1, 1, 2)      # 1e-14 * sse
     asm.fcmp_d(14, 1)
     asm.b_cond("lt", lm_done)
     asm.b(lm_loop)
@@ -1254,9 +1333,9 @@ def emit_calib_sabr_one(asm: Arm64Asm, fn_label: str = "_calib_sabr_one") -> Non
     asm.b(lm_loop)
 
     asm.label(lm_done)
-    # Build 8-double params struct at [WS + WS_K[40]] for _eval_sabr_smile:
+    # Build 8-double params struct at [WS + WS_SABR_PBUF] for _eval_sabr_smile:
     # [F, T, r, alpha_fit, beta, rho_fit, nu_fit, dk_fd]
-    asm.add_imm(9, WS, WS_K[40])
+    asm.add_imm(9, WS, WS_SABR_PBUF)
     asm.ldr_d(0, 19, 0)      # F
     asm.ldr_d(1, 19, 8)      # T
     asm.ldr_d(2, 19, 16)     # r
@@ -1441,7 +1520,7 @@ def emit_heston_stage_a_4node(asm: Arm64Asm, fn_label: str = "_heston_stage_a_4n
     asm.adr(21, "c_quad_u")
     asm.adr(22, "c_quad_u2p")
     asm.adr(23, "c_quad_w")
-    asm.movz(24, 16)         # 16 iterations x 4 nodes = 64 nodes!
+    asm.movz(24, QUAD_N // 4)      # 40 iterations x 4 nodes = 160 nodes!
 
     lp = f"{fn_label}_lp"
     asm.label(lp)
@@ -1797,6 +1876,7 @@ def emit_heston_eval_strikes_4x(asm: Arm64Asm, fn_label: str = "_heston_eval_str
     asm.stp_pre(21, 22, SP, -16)
     asm.stp_pre(23, 24, SP, -16)
     asm.stp_pre(25, 26, SP, -16)
+    asm.stp_pre(27, 28, SP, -16)
     asm.sub_imm(SP, SP, 128)       # [0]=sum01, [16]=sum23, [32]=d1_01, [48]=d1_23, [64]=d2_01, [80]=d2_23, [96]=E1_01, [112]=E1_23
 
     asm.mov(19, 0)                 # phi_re_ptr
@@ -1841,19 +1921,21 @@ def emit_heston_eval_strikes_4x(asm: Arm64Asm, fn_label: str = "_heston_eval_str
     for r in range(8):
         asm.eor_v16b(r, r, r)
 
-    # Pointers: x9=phi_re, x10=phi_im, x11=tc0, x12=ts0, x13=tc1, x14=ts1,
-    #           x15=tc2, x16=ts2 (wait: x16 is fine for non-svc! Wait: keep x16/x17 clean too or use offset #512/#1024!)
-    # Even better: each strike row in T_cos/T_sin is 64*8 = 512 bytes!
-    # So from tc0 (x11): strike+0 = [x11], strike+1 = [x11, #512], strike+2 = [x12], strike+3 = [x12, #512]!
-    # ONLY 4 pointers for all 4 strikes!!
+    # Each strike row in T_cos/T_sin is QUAD_N*8 = 1280 bytes = (m << 10) + (m << 8).
+    # Use 8 auto-incrementing row pointers (x11..x17, x26) + phi_re(x9), phi_im(x10), cnt(x27)!
     asm.mov(9, 19)                 # phi_re cur
     asm.mov(10, 20)                # phi_im cur
-    asm.lsl_imm(26, 23, 9)         # m * 512
-    asm.add(11, 24, 26)            # tc0 (m+0; m+1 is at +512)
-    asm.add_imm(12, 11, 1024)      # tc2 (m+2; m+3 is at +512)
-    asm.add(13, 25, 26)            # ts0 (m+0; m+1 is at +512)
-    asm.add_imm(14, 13, 1024)      # ts2 (m+2; m+3 is at +512)
-    asm.movz(15, 16)               # 16 iters x 4 nodes = 64 nodes
+    asm.lsl_imm(26, 23, 10)        # m * 1024
+    asm.add(26, 26, 23, shift_lsl=8)  # m * 1280
+    asm.add(11, 24, 26)            # tc0 (m+0)
+    asm.add_imm(12, 11, QUAD_N * 8)  # tc1 (m+1)
+    asm.add_imm(13, 12, QUAD_N * 8)  # tc2 (m+2)
+    asm.add_imm(14, 13, QUAD_N * 8)  # tc3 (m+3)
+    asm.add(15, 25, 26)            # ts0 (m+0)
+    asm.add_imm(16, 15, QUAD_N * 8)  # ts1 (m+1)
+    asm.add_imm(17, 16, QUAD_N * 8)  # ts2 (m+2)
+    asm.add_imm(26, 17, QUAD_N * 8)  # ts3 (m+3)
+    asm.movz(27, QUAD_N // 4)      # 40 iters x 4 nodes = 160 nodes
 
     dot4 = f"{fn_label}_dot4"
     asm.label(dot4)
@@ -1861,39 +1943,35 @@ def emit_heston_eval_strikes_4x(asm: Arm64Asm, fn_label: str = "_heston_eval_str
     asm.ldp_q_post(8, 9, 9, 32)    # pr0, pr1
     asm.ldp_q_post(10, 11, 10, 32) # pi0, pi1
 
-    # Strike m+0 (at [x11], [x13]) & Strike m+1 (at [x11, #512], [x13, #512])
-    asm.ldp_q(12, 13, 11, 0)       # tc0_0, tc0_1
-    asm.ldp_q(14, 15, 13, 0)       # ts0_0, ts0_1
-    asm.ldp_q(16, 17, 11, 512)     # tc1_0, tc1_1
-    asm.ldp_q(18, 19, 13, 512)     # ts1_0, ts1_1
+    # Phase 1: All 8 cosine FMLA ops across strikes m+0..m+3 (zero RAW stall!)
+    asm.ldp_q_post(12, 13, 11, 32) # tc0
+    asm.ldp_q_post(14, 15, 12, 32) # tc1
+    asm.ldp_q_post(16, 17, 13, 32) # tc2
+    asm.ldp_q_post(18, 19, 14, 32) # tc3
     asm.fmla_2d(0, 8, 12)
     asm.fmla_2d(1, 9, 13)
-    asm.fmla_2d(2, 8, 16)
-    asm.fmla_2d(3, 9, 17)
-    asm.fmls_2d(0, 10, 14)
-    asm.fmls_2d(1, 11, 15)
-    asm.fmls_2d(2, 10, 18)
-    asm.fmls_2d(3, 11, 19)
+    asm.fmla_2d(2, 8, 14)
+    asm.fmla_2d(3, 9, 15)
+    asm.fmla_2d(4, 8, 16)
+    asm.fmla_2d(5, 9, 17)
+    asm.fmla_2d(6, 8, 18)
+    asm.fmla_2d(7, 9, 19)
 
-    # Strike m+2 (at [x12], [x14]) & Strike m+3 (at [x12, #512], [x14, #512])
-    asm.ldp_q(12, 13, 12, 0)
-    asm.ldp_q(14, 15, 14, 0)
-    asm.ldp_q(16, 17, 12, 512)
-    asm.ldp_q(18, 19, 14, 512)
-    asm.fmla_2d(4, 8, 12)
-    asm.fmla_2d(5, 9, 13)
-    asm.fmla_2d(6, 8, 16)
-    asm.fmla_2d(7, 9, 17)
-    asm.fmls_2d(4, 10, 14)
-    asm.fmls_2d(5, 11, 15)
+    # Phase 2: All 8 sine FMLS ops across strikes m+0..m+3 (full 8-op separation from Phase 1!)
+    asm.ldp_q_post(12, 13, 15, 32) # ts0
+    asm.ldp_q_post(14, 15, 16, 32) # ts1
+    asm.ldp_q_post(16, 17, 17, 32) # ts2
+    asm.ldp_q_post(18, 19, 26, 32) # ts3
+    asm.fmls_2d(0, 10, 12)
+    asm.fmls_2d(1, 11, 13)
+    asm.fmls_2d(2, 10, 14)
+    asm.fmls_2d(3, 11, 15)
+    asm.fmls_2d(4, 10, 16)
+    asm.fmls_2d(5, 11, 17)
     asm.fmls_2d(6, 10, 18)
     asm.fmls_2d(7, 11, 19)
 
-    asm.add_imm(11, 11, 32)
-    asm.add_imm(12, 12, 32)
-    asm.add_imm(13, 13, 32)
-    asm.add_imm(14, 14, 32)
-    asm.subs_imm(15, 15, 1)
+    asm.subs_imm(27, 27, 1)
     asm.b_cond("ne", dot4)
 
     # Pairwise horizontal reduction of all 4 strikes into 2 vectors: v0=sum01, v1=sum23!
@@ -2029,10 +2107,11 @@ def emit_heston_eval_strikes_4x(asm: Arm64Asm, fn_label: str = "_heston_eval_str
     asm.eor_v16b(1, 1, 1)
     asm.mov(9, 19)
     asm.mov(10, 20)
-    asm.lsl_imm(26, 23, 9)         # m * 512
+    asm.lsl_imm(26, 23, 10)        # m * 1024
+    asm.add(26, 26, 23, shift_lsl=8)  # m * 1280
     asm.add(11, 24, 26)
     asm.add(13, 25, 26)
-    asm.movz(15, 16)
+    asm.movz(15, QUAD_N // 4)      # 40 iters x 4 nodes = 160 nodes
     dot1 = f"{fn_label}_dot1"
     asm.label(dot1)
     asm.ldp_q_post(8, 9, 9, 32)
@@ -2073,6 +2152,7 @@ def emit_heston_eval_strikes_4x(asm: Arm64Asm, fn_label: str = "_heston_eval_str
 
     asm.label(done_lbl)
     asm.add_imm(SP, SP, 128)
+    asm.ldp_post(27, 28, SP, 16)
     asm.ldp_post(25, 26, SP, 16)
     asm.ldp_post(23, 24, SP, 16)
     asm.ldp_post(21, 22, SP, 16)
@@ -2189,7 +2269,7 @@ def emit_calib_heston_one(asm: Arm64Asm, fn_label: str = "_calib_heston_one") ->
     asm.fadd_d(5, 1, 4)
     _emit_clamp_d(asm, 5, 2, 3)    # tp[d]
     asm.str_d_reg_lsl3(5, 10, 22)
-    asm.str_d(5, WS, WS_K[45])     # save tp[d]
+    asm.str_d(5, WS, WS_HLM_TP)    # save tp[d]
     _eval_heston_from(WS_HLM_TMP, WS_HLM_PP)
 
     # Perturb -eps[d] -> work_pm
@@ -2205,12 +2285,12 @@ def emit_calib_heston_one(asm: Arm64Asm, fn_label: str = "_calib_heston_one") ->
     asm.fsub_d(6, 1, 4)
     _emit_clamp_d(asm, 6, 2, 3)    # tm[d]
     asm.str_d_reg_lsl3(6, 10, 22)
-    asm.str_d(6, WS, WS_K[46])     # save tm[d]
+    asm.str_d(6, WS, WS_HLM_TM)    # save tm[d]
     _eval_heston_from(WS_HLM_TMP, WS_HLM_PM)
 
     # J[d*n_k + m] = (work_pp[m] - work_pm[m]) / (tp[d] - tm[d])
-    asm.ldr_d(5, WS, WS_K[45])
-    asm.ldr_d(6, WS, WS_K[46])
+    asm.ldr_d(5, WS, WS_HLM_TP)
+    asm.ldr_d(6, WS, WS_HLM_TM)
     asm.fsub_d(5, 5, 6)
     asm.adr(9, "c_kconst")
     asm.ldr_d(7, 9, 32)            # 1.0
@@ -2403,7 +2483,7 @@ def emit_calib_heston_one(asm: Arm64Asm, fn_label: str = "_calib_heston_one") ->
     asm.b(lm_lp)
 
     asm.label(lm_dn)
-    # Copy work_p0 -> prices_out and compute sum_w for RMSE
+    # Copy work_p0 -> prices_out, guard finite negative call prices (< 0 -> EXIT_DOMAIN_ERR), and compute sum_w
     asm.ldr(12, WS, WS_HLM_P0)
     asm.ldr(13, WS, WS_HLM_POUT)
     asm.adr(9, "c_kconst")
@@ -2411,10 +2491,20 @@ def emit_calib_heston_one(asm: Arm64Asm, fn_label: str = "_calib_heston_one") ->
     asm.movz(14, 0)
     out_lp = f"{fn_label}_out"
     out_dn = f"{fn_label}_out_dn"
+    p_ok = f"{fn_label}_pok"
     asm.label(out_lp)
     asm.cmp(14, 19)
     asm.b_cond("hs", out_dn)
     asm.ldr_d_reg_lsl3(1, 12, 14)
+    asm.fcmp_d_zero(1)
+    asm.b_cond("pl", p_ok)
+    asm.fmov_x_d(15, 1)
+    asm.mov_imm64(10, 0x7FF0000000000000)
+    asm.and_reg(15, 15, 10)
+    asm.cmp(15, 10)
+    asm.b_cond("eq", p_ok)
+    asm.b("_fail_domain")
+    asm.label(p_ok)
     asm.str_d_reg_lsl3(1, 13, 14)
     asm.ldr_d_reg_lsl3(2, 21, 14)
     asm.fadd_d(0, 0, 2)

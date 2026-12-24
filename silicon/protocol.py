@@ -20,7 +20,7 @@ HEADER_BYTES = 64
 # Operational modes
 MODE_SABR_EVAL = 0       # Vectorized Hagan SABR + ATM limit + Black-76 + Breeden-Litzenberger arb diagnostic
 MODE_SABR_CALIB = 1      # Levenberg-Marquardt SABR calibration (alpha, rho, nu | fixed beta) + BL diagnostic
-MODE_HESTON_GRID = 2     # Albrecher Little Trap 64-pt composite GL + BS-CV batched parameter-grid / multi-strike
+MODE_HESTON_GRID = 2     # Albrecher Little Trap 160-pt Kahl-Jäckel GL + BS-CV batched grid / multi-strike
 MODE_HESTON_CALIB = 3    # Damped Levenberg-Marquardt Heston calibration (v0, kappa, theta, sigma_v, rho)
 MODE_ULP_PROBE = 4       # Direct binary ULP probe (exp_2d, ln_2d, sin_2d, cos_2d, atan2_2d, norm_cdf_2d)
 
@@ -29,6 +29,7 @@ MAX_STRIKES = 65536
 MAX_BATCH = 65536
 MAX_ITER_LIMIT = 200
 MAX_INPUT_BYTES = 64 * 1024 * 1024  # 64 MiB hard cap
+MAX_OUTPUT_BYTES = 256 * 1024 * 1024  # 256 MiB hard allocation cap (EXIT_MMAP_FAIL)
 
 # Deterministic exit codes (tested explicitly for exact code, never `!= 0`)
 EXIT_OK = 0

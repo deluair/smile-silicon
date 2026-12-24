@@ -102,12 +102,21 @@ def measure_direct_ulp(td: pathlib.Path) -> dict:
             np.linspace(-12.0, 12.0, 600),
             np.linspace(-500.0, 500.0, 600),
             np.array(
-                [1e-315, 1e-310, 1e-308, 1e-200, 1e-50, 0.5, 1.0, 2.0, 0.0, -1.0, -720.0, -740.0, 700.0],
+                [
+                    5e-324, 1e-315, 1e-310, 1e-308, 1e-200, 1e-50, 0.5, 1.0, 2.0,
+                    0.0, -1.0, -1.0, -720.0, -740.0, -746.0, -750.0, 700.0, 710.0, 750.0,
+                ],
                 dtype=np.float64,
             ),
         ]
     )
     ys = np.linspace(-9.0, 9.0, xs.size)
+    # Explicitly test IEEE-754 signed-zero atan2(-0.0, -1.0) == -pi and atan2(+0.0, -1.0) == +pi
+    idx_neg0 = xs.size - 9  # corresponds to first -1.0 in special array
+    idx_pos0 = xs.size - 8  # corresponds to second -1.0 in special array
+    ys[idx_neg0] = -0.0
+    ys[idx_pos0] = +0.0
+
     in_p = td / "ulp.in"
     out_p = td / "ulp.out"
     in_p.write_bytes(pack_ulp_probe_input(xs, ys))
@@ -117,18 +126,28 @@ def measure_direct_ulp(td: pathlib.Path) -> dict:
     mp.mp.dps = 50
     max_u = {"exp_2d": 0, "ln_2d": 0, "sin_2d": 0, "cos_2d": 0, "atan2_2d": 0, "norm_cdf_2d": 0}
     subnormal_ln_ulp = 0
+    subnormal_5e324_ulp = 0
     neg_ln_nan_ok = True
     zero_ln_neginf_ok = True
+    underflow_746_zero_ok = True
+    overflow_710_inf_ok = True
     for i, (xv, yv) in enumerate(zip(xs, ys, strict=True)):
         x = float(xv)
         y = float(yv)
         if -744.0 <= x <= 709.0:
             max_u["exp_2d"] = max(max_u["exp_2d"], ulp_diff(float(uo["exp"][i]), float(mp.exp(mp.mpf(x)))))
+        elif x <= -746.0:
+            underflow_746_zero_ok = underflow_746_zero_ok and (float(uo["exp"][i]) == 0.0)
+        elif x >= 710.0:
+            overflow_710_inf_ok = overflow_710_inf_ok and (math.isinf(float(uo["exp"][i])) and float(uo["exp"][i]) > 0.0)
+
         if x > 0.0:
             du = ulp_diff(float(uo["ln"][i]), float(mp.log(mp.mpf(x))))
             max_u["ln_2d"] = max(max_u["ln_2d"], du)
             if x < 2.2250738585072014e-308:
                 subnormal_ln_ulp = max(subnormal_ln_ulp, du)
+            if x == 5e-324:
+                subnormal_5e324_ulp = du
         elif x == 0.0:
             zero_ln_neginf_ok = zero_ln_neginf_ok and (math.isinf(float(uo["ln"][i])) and float(uo["ln"][i]) < 0.0)
         else:
@@ -136,20 +155,24 @@ def measure_direct_ulp(td: pathlib.Path) -> dict:
         if abs(x) <= 500.0:
             max_u["sin_2d"] = max(max_u["sin_2d"], ulp_diff(float(uo["sin"][i]), float(mp.sin(mp.mpf(x)))))
             max_u["cos_2d"] = max(max_u["cos_2d"], ulp_diff(float(uo["cos"][i]), float(mp.cos(mp.mpf(x)))))
-        max_u["atan2_2d"] = max(
-            max_u["atan2_2d"], ulp_diff(float(uo["atan2"][i]), float(mp.atan2(mp.mpf(y), mp.mpf(x))))
-        )
+        ref_at = math.atan2(y, x) if (y == 0.0 and x < 0.0) else float(mp.atan2(mp.mpf(y), mp.mpf(x)))
+        max_u["atan2_2d"] = max(max_u["atan2_2d"], ulp_diff(float(uo["atan2"][i]), ref_at))
         if abs(x) <= 12.0:
             max_u["norm_cdf_2d"] = max(
                 max_u["norm_cdf_2d"],
                 ulp_diff(float(uo["norm_cdf"][i]), float(0.5 * mp.erfc(-mp.mpf(x) / mp.sqrt(2)))),
             )
+    atan2_neg0_ok = (float(uo["atan2"][idx_neg0]) == -math.pi) and (float(uo["atan2"][idx_pos0]) == math.pi)
     return {
         "n_probes": int(xs.size),
         "max_ulp_vs_mpmath_50d": max_u,
         "subnormal_ln_max_ulp": subnormal_ln_ulp,
+        "subnormal_5e324_ln_ulp": subnormal_5e324_ulp,
         "ln_zero_is_neg_inf": zero_ln_neginf_ok,
         "ln_negative_is_nan": neg_ln_nan_ok,
+        "exp_underflow_746_is_zero": underflow_746_zero_ok,
+        "exp_overflow_710_is_pos_inf": overflow_710_inf_ok,
+        "atan2_neg0_neg1_is_neg_pi": atan2_neg0_ok,
     }
 
 
@@ -223,9 +246,10 @@ def bench_python_sabr_calib_20x(F: float, T: float, beta: float, K: np.ndarray, 
 def bench_quantlib_heston_grid(
     F: float, days: int, r: float, K: np.ndarray, v0: np.ndarray, ka: np.ndarray, th: np.ndarray, sv: np.ndarray, rh: np.ndarray,
     n_sample: int = 50,
+    quad_order: int = 160,
 ) -> dict:
-    """Measure QuantLib `AnalyticHestonEngine` (64-pt Gauss-Laguerre) on `n_sample` models x len(K) strikes,
-    and scale linearly to `len(v0)` models (exact O(N_P) per-model cost)."""
+    """Measure QuantLib `AnalyticHestonEngine` (160-pt Gauss-Laguerre, matching our 160-node count)
+    on `n_sample` models x len(K) strikes, and explicitly report both measured time and ×100 extrapolation."""
     today = ql.Date(24, 6, 2013)
     ql.Settings.instance().evaluationDate = today
     dc = ql.Actual365Fixed()
@@ -242,7 +266,7 @@ def bench_quantlib_heston_grid(
             proc = ql.HestonProcess(
                 r_ts, q_ts, spot_h, float(v0[p]), float(ka[p]), float(th[p]), float(sv[p]), float(rh[p])
             )
-            eng = ql.AnalyticHestonEngine(ql.HestonModel(proc), 64)
+            eng = ql.AnalyticHestonEngine(ql.HestonModel(proc), quad_order)
             for opt in opts:
                 opt.setPricingEngine(eng)
                 _ = opt.NPV()
@@ -252,9 +276,10 @@ def bench_quantlib_heston_grid(
     scale = len(v0) / n_sample
     return {
         "n_models_measured": n_sample,
+        "extrapolation_factor": int(scale),
         "measured_ms": med_sample_ms,
         "scaled_5000_ms": med_sample_ms * scale,
-        "quadrature_order": 64,
+        "quadrature_order": quad_order,
     }
 
 
@@ -321,32 +346,35 @@ def plot_dark_mode_chart(receipt: dict, spx_plot: dict, deribit_plots: list[dict
     ax.grid(True, alpha=0.5)
     ax.legend(frameon=True, facecolor="#0f172a", edgecolor="#334155", fontsize=8.5, loc="upper right")
 
-    # Panel B: Deribit BTC Individual-Expiry Smiles (ZERO multi-expiry pooling)
+    # Panel B: Deribit BTC Individual-Expiry Smiles (ZERO multi-expiry pooling, ZERO clipped points!)
     ax = axes[0, 1]
     palette = ["#38bdf8", "#f59e0b", "#a78bfa"]
+    max_mny = 1.0
     for idx, dp in enumerate(deribit_plots):
         col = palette[idx % len(palette)]
         mny = np.array(dp["K"]) / dp["F"]
+        max_mny = max(max_mny, float(np.max(mny)))
         ax.scatter(mny, np.array(dp["iv_mkt"]) * 100.0, s=14, color=col, alpha=0.45)
         ax.plot(
             mny, np.array(dp["iv_sabr"]) * 100.0, color=col, lw=2.0,
-            label=f"{dp['expiry']} ({dp['days']:.0f}d, {len(dp['K'])}K, ν={dp['nu']:.2f}, RMSE={dp['rmse_bps']:.0f} bps)",
+            label=f"{dp['expiry']} ({dp['days']:.0f}d, {len(dp['K'])} strikes, ν={dp['nu']:.2f}, RMSE={dp['rmse_bps']:.0f} bps)",
         )
     ax.axvline(1.0, color="#475569", lw=1.0, ls=":")
-    ax.set_title("B. Deribit BTC Individual-Expiry Smiles (Zero Expiry Pooling)", fontsize=11.5, fontweight="bold", pad=10)
+    ax.set_title("B. Deribit BTC Individual-Expiry Smiles (1 Forward/Expiry, Zero Clipping)", fontsize=11.0, fontweight="bold", pad=10)
     ax.set_xlabel("Forward Moneyness K / F")
     ax.set_ylabel("Black-76 Implied Volatility (%)")
-    ax.set_xlim(0.25, 2.8)
+    ax.set_xlim(0.20, max_mny * 1.05)
     ax.grid(True, alpha=0.5)
-    ax.legend(frameon=True, facecolor="#0f172a", edgecolor="#334155", fontsize=8.5, loc="upper center")
+    ax.legend(frameon=True, facecolor="#0f172a", edgecolor="#334155", fontsize=8.0, loc="upper center")
 
     # Panel C: Interleaved Compute-Only Benchmark Shootout (ms, log scale)
     ax = axes[1, 0]
     b = receipt["benchmarks"]
+    arm_kib = receipt["binaries"]["arm64"]["size_bytes"] / 1024.0
     labels = [
-        "SABR LM Calib\n(20x SPX, 146K)",
-        "Heston 5,000x146\n(730k Prices)",
-        "Heston 5-Start LM\n(146 Strikes)",
+        "SABR LM Calib\n(20× SPX, 146 strikes)",
+        "Heston 5,000×146\n(730k Prices, 160-pt)",
+        "Heston 5-Start LM\n(146 strikes, 160-pt)",
     ]
     arm_ms = [
         b["mode1_sabr_calib_20x"]["arm64"]["median_ms"],
@@ -370,44 +398,47 @@ def plot_dark_mode_chart(receipt: dict, spx_plot: dict, deribit_plots: list[dict
     ]
     x = np.arange(len(labels))
     w = 0.20
-    bars_arm = ax.bar(x - 1.5 * w, arm_ms, w, color="#38bdf8", label="Raw ARM64+NEON (33 KiB)")
-    bars_nc = ax.bar(x - 0.5 * w, nc_ms, w, color="#22c55e", label="Fair NEON-C (-O3 -mcpu=native)")
+    bars_arm = ax.bar(x - 1.5 * w, arm_ms, w, color="#38bdf8", label=f"Raw ARM64+NEON ({arm_kib:.1f} KiB)")
+    bars_nc = ax.bar(x - 0.5 * w, nc_ms, w, color="#22c55e", label="Matched NEON-C (-O3 -mcpu=native)")
     bars_sc = ax.bar(x + 0.5 * w, sc_ms, w, color="#f59e0b", label="Scalar-C (-O3 no-vec)")
     py_x = [x[0] + 1.5 * w, x[1] + 1.5 * w]
     py_v = [py_ms[0], py_ms[1]]
-    bars_py = ax.bar(py_x, py_v, w, color="#ef4444", label="SciPy / QuantLib (Python)")
+    bars_py = ax.bar(py_x, py_v, w, color="#ef4444", label="SciPy / QuantLib (50-model × 100 extrap.)")
 
     ax.set_yscale("log")
-    for bars in (bars_arm, bars_nc, bars_sc, bars_py):
-        for bar in bars:
+    for b_idx, bars in enumerate((bars_arm, bars_nc, bars_sc, bars_py)):
+        for j, bar in enumerate(bars):
             h = bar.get_height()
             if math.isfinite(h) and h > 0:
-                txt = f"{h:.1f}" if h < 100 else f"{h:,.0f}"
+                if b_idx == 3 and j == 1:
+                    txt = f"{h:,.0f}\n(50×100)"
+                else:
+                    txt = f"{h:.1f}" if h < 100 else f"{h:,.0f}"
                 ax.text(
                     bar.get_x() + bar.get_width() / 2.0,
                     h * 1.14,
                     txt,
                     ha="center",
                     va="bottom",
-                    fontsize=7.5,
+                    fontsize=7.2,
                     color="#e2e8f0",
                 )
-    sp_m2_nc = nc_ms[1] / arm_ms[1]
+    sp_m2_sc = sc_ms[1] / arm_ms[1]
     sp_m2_ql = py_ms[1] / arm_ms[1]
     ax.set_title(
-        f"C. Compute-Only Latency (ms, Log Scale) — {sp_m2_nc:.2f}x vs NEON-C, {sp_m2_ql:.0f}x vs QuantLib",
-        fontsize=11.0,
+        f"C. Compute-Only Latency (ms, Log Scale) — {sp_m2_sc:.2f}× vs Scalar-C, {sp_m2_ql:.0f}× vs QL (50×100 extrap.)",
+        fontsize=10.5,
         fontweight="bold",
         pad=10,
     )
     ax.set_xticks(x)
-    ax.set_xticklabels(labels, fontsize=9)
+    ax.set_xticklabels(labels, fontsize=8.8)
     ax.set_ylabel("Median Compute Time (ms, lower is better)")
-    ax.set_ylim(1.0, max(py_v) * 4.5)
+    ax.set_ylim(1.0, max(py_v) * 6.5)
     ax.grid(True, axis="y", alpha=0.5)
-    ax.legend(frameon=True, facecolor="#0f172a", edgecolor="#334155", fontsize=8.0, loc="upper left")
+    ax.legend(frameon=True, facecolor="#0f172a", edgecolor="#334155", fontsize=7.8, loc="upper left")
 
-    # Panel D: Breeden-Litzenberger Arbitrage Diagnostic (Hagan Wing Pathology)
+    # Panel D: Breeden-Litzenberger Arbitrage Diagnostic (full strike range [5, 200]!)
     ax = axes[1, 1]
     ks = np.array(bl_stress["K"])
     dens = np.array(bl_stress["density"])
@@ -415,15 +446,18 @@ def plot_dark_mode_chart(receipt: dict, spx_plot: dict, deribit_plots: list[dict
     ax.axhline(0.0, color="#94a3b8", lw=1.0, ls="--")
     ax.fill_between(
         ks, dens, 0.0, where=(dens < 0.0), color="#ef4444", alpha=0.45,
-        label=f"Negative Density Arbitrage ({bl_stress['n_flagged']}/{len(ks)} strikes flagged)",
+        label=f"Negative Local Density ({bl_stress['n_flagged']}/{len(ks)} strikes flagged)",
     )
-    ax.fill_between(ks, dens, 0.0, where=(dens >= 0.0), color="#22c55e", alpha=0.20, label="Arbitrage-Free Region (≥ 0)")
-    ax.set_title("D. Breeden-Litzenberger Diagnostic (Hagan T=5y, ν=1.10 Wing Pathology)", fontsize=11.0, fontweight="bold", pad=10)
+    ax.fill_between(
+        ks, dens, 0.0, where=(dens >= 0.0), color="#22c55e", alpha=0.20,
+        label="Non-Negative Local Density (f_Q ≥ 0)",
+    )
+    ax.set_title("D. Breeden-Litzenberger Diagnostic (Hagan T=5y, ν=1.10, Full K ∈ [5, 200])", fontsize=10.8, fontweight="bold", pad=10)
     ax.set_xlabel("Strike K (Forward F = 100)")
     ax.set_ylabel("Risk-Neutral Density f_Q(K)")
-    ax.set_xlim(5.0, 140.0)
+    ax.set_xlim(5.0, 200.0)
     ax.grid(True, alpha=0.5)
-    ax.legend(frameon=True, facecolor="#0f172a", edgecolor="#334155", fontsize=8.5, loc="upper right")
+    ax.legend(frameon=True, facecolor="#0f172a", edgecolor="#334155", fontsize=8.3, loc="upper right")
 
     fig.suptitle(
         f"smile-silicon — Raw Apple Silicon ARM64+NEON SABR & Heston Engine ({receipt['binaries']['arm64']['size_bytes']:,} B, {receipt['arm64_disasm']['neon_simd_count']:,} NEON Ops, Zero libc)",
@@ -497,10 +531,60 @@ def main() -> None:
             v0=v0, kappa=ka, theta=th, sigma_v=sv, rho=rh, flags=1,
         )
         m2_res = run_interleaved_native(inp_m2, td, reps=9)
-        ql_m2 = bench_quantlib_heston_grid(F_spx, 53, r_spx, K_spx, v0, ka, th, sv, rh, n_sample=50)
+        ql_m2 = bench_quantlib_heston_grid(F_spx, 53, r_spx, K_spx, v0, ka, th, sv, rh, n_sample=50, quad_order=160)
         m2_max_rmse_diff = float(
             np.max(np.abs(m2_res["outputs"]["arm64"]["summary"][:, 0] - m2_res["outputs"]["scalar_c"]["summary"][:, 0]))
         )
+        m2_max_rmse_diff_nc = float(
+            np.max(np.abs(m2_res["outputs"]["arm64"]["summary"][:, 0] - m2_res["outputs"]["neon_c"]["summary"][:, 0]))
+        )
+
+        # Full-matrix (flags=0) zero-negative-price verification across ALL 730,000 SPX grid valuations
+        inp_m2_full = pack_heston_grid_input(
+            forward=F_spx, maturity=T_spx, rate=r_spx, strikes=K_spx, market_prices=C_spx, weights=w_spx,
+            v0=v0, kappa=ka, theta=th, sigma_v=sv, rho=rh, flags=0,
+        )
+        p_m2f = td / "m2_full.in"
+        o_m2f = td / "m2_full.out"
+        p_m2f.write_bytes(inp_m2_full)
+        subprocess.run([str(BIN_ARM64), str(p_m2f), str(o_m2f)], check=True)
+        m2_full = unpack_output(o_m2f.read_bytes())
+        prices_730k = m2_full["prices"]
+        idx_1790 = int(np.where(K_spx == 1790.0)[0][0])
+        heston_grid_audit = {
+            "n_valuations": int(prices_730k.size),
+            "n_negative_prices": int(np.sum(prices_730k < 0.0)),
+            "min_price": float(np.min(prices_730k)),
+            "model_3820_k1790_price": float(prices_730k[3820, idx_1790]),
+        }
+
+        # Measure true price-relative AND forward-relative accuracy across ALL oracle Heston cases!
+        oracle = json.loads((DATA_DIR / "oracle_reference.json").read_text(encoding="utf-8"))
+        heston_acc = {"core": [], "btc_sv4_wing": [], "spx_extreme_tail": []}
+        for c in oracle["heston_ql_scipy_cases"]:
+            pi = td / f"oh_{c['name']}.in"
+            po = td / f"oh_{c['name']}.out"
+            pi.write_bytes(
+                pack_heston_grid_input(
+                    forward=c["F"], maturity=c["T"], rate=c["r"],
+                    strikes=np.array([c["K"]]), market_prices=np.array([c["scipy_quad_price"]]), weights=np.array([1.0]),
+                    v0=np.array([c["v0"]]), kappa=np.array([c["kappa"]]), theta=np.array([c["theta"]]),
+                    sigma_v=np.array([c["sigma_v"]]), rho=np.array([c["rho"]]), flags=0,
+                )
+            )
+            subprocess.run([str(BIN_ARM64), str(pi), str(po)], check=True)
+            p_arm = float(unpack_output(po.read_bytes())["prices"][0, 0])
+            ref = float(c["scipy_quad_price"])
+            heston_acc.setdefault(c["group"], []).append(
+                {
+                    "name": c["name"],
+                    "arm64_price": p_arm,
+                    "scipy_quad_price": ref,
+                    "quantlib_price": float(c["quantlib_price"]),
+                    "price_rel_err": abs(p_arm - ref) / max(abs(ref), 1e-30),
+                    "fwd_rel_err": abs(p_arm - ref) / float(c["F"]),
+                }
+            )
 
         # 5. Mode 3 benchmark: 5-start Heston Damped LM Calibration on SPX
         top5 = np.argsort(m2_res["outputs"]["arm64"]["summary"][:, 0])[:5]
@@ -591,6 +675,8 @@ def main() -> None:
                     "sigma_v": float(s3[3]), "rho": float(s3[4]),
                     "rmse_usd": float(s3[5]), "rmse_bps_of_fwd": float(s3[5] / F_b * 1e4),
                     "feller_margin": float(s3[6]),
+                    "iters": int(s3[7]),
+                    "max_iter": 50,
                     "grid_5000_ms": float(o2["elapsed_ns"] / 1e6),
                     "lm_5start_ms": float(o3["elapsed_ns"] / 1e6),
                 },
@@ -653,8 +739,22 @@ def main() -> None:
         "direct_binary_ulp": ulp_receipt,
         "parity": {
             "mode0_sabr_iv_max_abs_vs_scalar_c": m0_max_iv_diff,
+            "mode0_sabr_iv_max_abs_vs_neon_c": float(
+                np.max(np.abs(m0_res["outputs"]["arm64"]["sigma"] - m0_res["outputs"]["neon_c"]["sigma"]))
+            ),
             "mode0_call_max_abs_vs_scalar_c": m0_max_call_diff,
             "mode2_heston_5000_rmse_max_abs_vs_scalar_c": m2_max_rmse_diff,
+            "mode2_heston_5000_rmse_max_abs_vs_neon_c": m2_max_rmse_diff_nc,
+            "heston_730k_grid_audit": heston_grid_audit,
+            "heston_oracle_accuracy": {
+                "core_8_max_price_rel": max(r["price_rel_err"] for r in heston_acc["core"]),
+                "core_8_max_fwd_rel": max(r["fwd_rel_err"] for r in heston_acc["core"]),
+                "btc_sv4_wing_max_price_rel": max(r["price_rel_err"] for r in heston_acc["btc_sv4_wing"]),
+                "btc_sv4_wing_max_fwd_rel": max(r["fwd_rel_err"] for r in heston_acc["btc_sv4_wing"]),
+                "spx_m3820_k1790_price_rel": heston_acc["spx_extreme_tail"][0]["price_rel_err"],
+                "spx_m3820_k1790_fwd_rel": heston_acc["spx_extreme_tail"][0]["fwd_rel_err"],
+                "cases": heston_acc["core"] + heston_acc["btc_sv4_wing"] + heston_acc["spx_extreme_tail"],
+            },
         },
         "breeden_litzenberger_stress": {
             "params": {"F": 100.0, "T": 5.0, "r": 0.02, "alpha": 2.5, "beta": 0.5, "rho": -0.75, "nu": 1.10},
@@ -689,6 +789,7 @@ def main() -> None:
                     "rmse_bps_of_fwd": float(spx_h_sum[5] / F_spx * 1e4),
                     "feller_margin": float(spx_h_sum[6]),
                     "iters": int(spx_h_sum[7]),
+                    "max_iter": 40,
                 },
             },
             "deribit_btc": deribit_fits,
@@ -701,6 +802,11 @@ def main() -> None:
             },
             "mode1_sabr_calib_20x": {
                 **m1_res["timings"],
+                "iters": {
+                    "arm64": int(m1_res["outputs"]["arm64"]["summary"][0, 5]),
+                    "neon_c": int(m1_res["outputs"]["neon_c"]["summary"][0, 5]),
+                    "scalar_c": int(m1_res["outputs"]["scalar_c"]["summary"][0, 5]),
+                },
                 "python_scipy_ms": py_m1_ms,
                 "speedup_vs_neon_c": m1_res["timings"]["neon_c"]["median_ns"] / m1_res["timings"]["arm64"]["median_ns"],
                 "speedup_vs_scalar_c": m1_res["timings"]["scalar_c"]["median_ns"] / m1_res["timings"]["arm64"]["median_ns"],
@@ -708,8 +814,11 @@ def main() -> None:
             },
             "mode2_heston_5000x146": {
                 **m2_res["timings"],
+                "quadrature_nodes": 160,
                 "n_valuations": int(N_P * K_spx.size),
                 "feller_ok_count": int(m2_res["outputs"]["arm64"]["n_aux0"]),
+                "quantlib_quadrature_order": ql_m2["quadrature_order"],
+                "quantlib_extrapolated": True,
                 "quantlib_sample_50_ms": ql_m2["measured_ms"],
                 "quantlib_scaled_5000_ms": ql_m2["scaled_5000_ms"],
                 "speedup_vs_neon_c": m2_res["timings"]["neon_c"]["median_ns"] / m2_res["timings"]["arm64"]["median_ns"],
@@ -719,6 +828,11 @@ def main() -> None:
             },
             "mode3_heston_lm_5start": {
                 **m3_res["timings"],
+                "iters": {
+                    "arm64": [int(v) for v in m3_res["outputs"]["arm64"]["summary"][:, 7]],
+                    "neon_c": [int(v) for v in m3_res["outputs"]["neon_c"]["summary"][:, 7]],
+                    "scalar_c": [int(v) for v in m3_res["outputs"]["scalar_c"]["summary"][:, 7]],
+                },
                 "speedup_vs_neon_c": m3_res["timings"]["neon_c"]["median_ns"] / m3_res["timings"]["arm64"]["median_ns"],
                 "speedup_vs_scalar_c": m3_res["timings"]["scalar_c"]["median_ns"] / m3_res["timings"]["arm64"]["median_ns"],
             },

@@ -86,9 +86,11 @@ from silicon.protocol import (
     MAGIC_OUT,
     MAX_BATCH,
     MAX_ITER_LIMIT,
+    MAX_OUTPUT_BYTES,
     MAX_STRIKES,
     PROTOCOL_VERSION,
 )
+from silicon.quadrature_constants import QUAD_N
 from silicon.runtime_helpers import (
     emit_exit,
     emit_mmap_anon,
@@ -146,11 +148,39 @@ def _emit_check_unit_closed(asm: Arm64Asm, dreg: int, one_reg: int, fail_lbl: st
     asm.b_cond("gt", fail_lbl)
 
 
+def _emit_alloc_pretouched(
+    asm: Arm64Asm, size_reg: int, dst_reg: int, tag: str, *, check_cap: bool = True
+) -> None:
+    """Enforce MAX_OUTPUT_BYTES cap (EXIT_MMAP_FAIL), allocate MAP_ANON, and pre-touch pages outside timer."""
+    if check_cap:
+        asm.mov_imm64(14, MAX_OUTPUT_BYTES)
+        asm.cmp(size_reg, 14)
+        cap_ok = f"_capok_{tag}"
+        asm.b_cond("ls", cap_ok)
+        emit_exit(asm, EXIT_MMAP_FAIL)
+        asm.label(cap_ok)
+    asm.mov(14, size_reg)  # save size before emit_mmap_anon clobbers x0-x5
+    emit_mmap_anon(asm, size_reg, dst_reg, EXIT_MMAP_FAIL)
+    # Pre-touch one byte per 4 KiB page so page faults happen outside CNTVCT_EL0 timing
+    asm.movz(9, 0)
+    asm.movz(10, 0)
+    pt_lp = f"_pt_{tag}"
+    pt_dn = f"_ptdn_{tag}"
+    asm.label(pt_lp)
+    asm.cmp(10, 14)
+    asm.b_cond("hs", pt_dn)
+    asm.add(11, dst_reg, 10)
+    asm.str(9, 11, 0)
+    asm.add_imm(10, 10, 1, shift12=True)
+    asm.b(pt_lp)
+    asm.label(pt_dn)
+
+
 def _emit_heston_stage0_precompute(asm: Arm64Asm, tag: str) -> None:
     """Compute df=exp(-r*T), k_log[m]=ln(F/K[m]), s_scale[m]=df*sqrt(F*K[m]),
-    and 64-node T_cos/T_sin trig tables via _sincos_4d (4 nodes per step!).
+    and 160-node T_cos/T_sin trig tables via _sincos_4d (4 nodes per step!).
     Reads HCTX_{F,T,K_ARR,K_LOG,S_SCALE,T_COS,T_SIN,N_K}; expects d2 = r on entry.
-    Writes HCTX_DF and HCTX_SQRT_T. Clobbers x9..x15, x19..x24, v0..v23.
+    Writes HCTX_DF and HCTX_SQRT_T. Clobbers x9..x15, x19..x27, v0..v23.
     """
     # Compute df = exp(-r*T) and sqrt(T)
     asm.ldr_d(0, WS, HCTX_T)
@@ -175,7 +205,6 @@ def _emit_heston_stage0_precompute(asm: Arm64Asm, tag: str) -> None:
     asm.add_imm(9, WS, HCTX_DF)
     asm.ld1r_2d(25, 9)             # v25 = df
 
-    asm.movz(15, 0)                # m = 0 (use callee-saved? Wait: _ln_2d / _sincos_4d clobber x9, NOT x15? Better use x25!)
     asm.movz(25, 0)                # m = 0 (x25 is preserved across all math calls!)
     lp_m = f"_hs0_{tag}_m"
     dn_m = f"_hs0_{tag}_mdn"
@@ -196,23 +225,21 @@ def _emit_heston_stage0_precompute(asm: Arm64Asm, tag: str) -> None:
     asm.str_d_reg_lsl3(0, 21, 25)
     asm.dup_2d_elem0(26, 0)        # v26 = k_log[m] (preserved across _sincos_4d!)
 
-    # Compute 64 trig values (16 iters x 4 nodes via _sincos_4d + LDP/STP Q!)
+    # Compute 160 trig values (40 iters x 4 nodes via _sincos_4d + LDP/STP Q!)
     asm.adr(26, "c_quad_u")        # x26 = QUAD_U ptr
-    asm.lsl_imm(10, 25, 9)         # m * 512
-    asm.add(27, 23, 10)            # x27 = tc_ptr (NOTE: x27 is callee-saved, NOT WS=x28!)
-    asm.add(14, 24, 10)            # ts_ptr -> save in [WS + 0x0A0] or use x26/x27 + compute!
-    # Even simpler: keep offset in x27 (0, 32, ..., 480) and use base x23 (T_cos) / x24 (T_sin)!
-    asm.add(27, 23, 10)            # x27 = T_cos + m*512
-    # Save ts_row_ptr at WS + 0x0A0
+    asm.lsl_imm(10, 25, 10)        # m * 1024
+    asm.add(10, 10, 25, shift_lsl=8)  # m * 1280
+    asm.add(27, 23, 10)            # x27 = T_cos + m*1280
+    asm.add(14, 24, 10)            # ts_row_ptr
     asm.str(14, WS, 0x0A0)
-    asm.movz(12, 0)                # byte offset 0..512 (wait: save counter in WS + 0x0A8 so zero clobber!)
+    asm.movz(12, 0)                # byte offset 0..1280
     asm.str(12, WS, 0x0A8)
 
     lp_j = f"_hs0_{tag}_j"
     dn_j = f"_hs0_{tag}_jdn"
     asm.label(lp_j)
     asm.ldr(12, WS, 0x0A8)
-    asm.cmp_imm(12, 512)
+    asm.cmp_imm(12, QUAD_N * 8)
     asm.b_cond("hs", dn_j)
     asm.add(10, 26, 12)
     asm.ldp_q(0, 1, 10, 0)         # u0, u1 (4 nodes!)
@@ -377,13 +404,13 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.b("_m0_kchk")
     asm.label("_m0_kchk_dn")
 
-    # Allocate output: 64 + 4*n*8
+    # Allocate output: 64 + 4*n*8 (capped & pre-touched outside timer!)
     asm.lsl_imm(9, 21, 2)          # out_doubles = 4*n
     asm.str(9, WS, WS_OUT_DOUBLES)
     asm.lsl_imm(10, 9, 3)
     asm.add_imm(10, 10, HEADER_BYTES)
     asm.str(10, WS, WS_OUT_BYTES)
-    emit_mmap_anon(asm, 10, 24, EXIT_MMAP_FAIL)
+    _emit_alloc_pretouched(asm, 10, 24, "m0_out")
     asm.str(24, WS, WS_OUT_BUF)
 
     asm.isb()
@@ -452,6 +479,8 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.add_imm(12, 11, 64)        # K
     asm.add(13, 12, 21, shift_lsl=3)  # iv
     asm.add(14, 13, 21, shift_lsl=3)  # w
+    asm.adr(9, "c_kconst")
+    asm.ldr_d(13, 9, 0)            # sum_w = 0.0
     asm.movz(15, 0)
     asm.label("_m1_ichk")
     asm.cmp(15, 21)
@@ -462,9 +491,11 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     _emit_check_gt0(asm, 0, "_fail_domain")
     asm.ldr_d_reg_lsl3(0, 14, 15)
     _emit_check_ge0(asm, 0, "_fail_domain")
+    asm.fadd_d(13, 13, 0)
     asm.add_imm(15, 15, 1)
     asm.b("_m1_ichk")
     asm.label("_m1_ichk_dn")
+    _emit_check_gt0(asm, 13, "_fail_domain")  # reject all-zero calibration weights!
 
     asm.add_imm(10, 10, 1)
     asm.b("_m1_bchk")
@@ -478,7 +509,7 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.lsl_imm(10, 9, 3)
     asm.add_imm(10, 10, HEADER_BYTES)
     asm.str(10, WS, WS_OUT_BYTES)
-    emit_mmap_anon(asm, 10, 27, EXIT_MMAP_FAIL)
+    _emit_alloc_pretouched(asm, 10, 27, "m1_out")
     asm.str(27, WS, WS_OUT_BUF)
 
     asm.isb()
@@ -548,6 +579,8 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.str(12, WS, HCTX_C_MKT)
     asm.str(13, WS, HCTX_W_ARR)
 
+    asm.adr(9, "c_kconst")
+    asm.ldr_d(13, 9, 0)            # sum_w = 0.0
     asm.movz(10, 0)
     asm.label("_m2_kchk")
     asm.cmp(10, 21)
@@ -556,9 +589,11 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     _emit_check_gt0(asm, 0, "_fail_domain")
     asm.ldr_d_reg_lsl3(0, 13, 10)
     _emit_check_ge0(asm, 0, "_fail_domain")
+    asm.fadd_d(13, 13, 0)
     asm.add_imm(10, 10, 1)
     asm.b("_m2_kchk")
     asm.label("_m2_kchk_dn")
+    _emit_check_gt0(asm, 13, "_fail_domain")  # reject all-zero weights!
 
     # Pointers to SoA param arrays: v0, ka, th, sv, rh
     asm.add(15, 13, 21, shift_lsl=3)  # v0_a
@@ -586,7 +621,7 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.b("_m2_pchk")
     asm.label("_m2_pchk_dn")
 
-    # Allocate output buffer: 4*n_p + (summary_only ? 0 : n_p * n_k) doubles
+    # Allocate output buffer: 4*n_p + (summary_only ? 0 : n_p * n_k) doubles (capped & pre-touched!)
     asm.lsl_imm(9, 22, 2)             # 4 * n_p
     asm.ldr(10, WS, WS_FLAGS)
     asm.tbnz(10, 0, "_m2_sumonly")
@@ -597,16 +632,15 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.lsl_imm(10, 9, 3)
     asm.add_imm(10, 10, HEADER_BYTES)
     asm.str(10, WS, WS_OUT_BYTES)
-    emit_mmap_anon(asm, 10, 24, EXIT_MMAP_FAIL)
+    _emit_alloc_pretouched(asm, 10, 24, "m2_out")
     asm.str(24, WS, WS_OUT_BUF)
 
-    # Allocate scratch arena for k_log (n_k), s_scale (n_k), tmp_p (n_k), T_cos (64*n_k), T_sin (64*n_k)
-    # Total = (3 + 128) * n_k * 8 = 131 * n_k * 8 (+ 256B alignment cushion)
-    asm.movz(9, 131)
+    # Allocate scratch arena for k_log (n_k), s_scale (n_k), tmp_p (n_k), T_cos (160*n_k), T_sin (160*n_k)
+    asm.movz(9, 3 + 2 * QUAD_N)
     asm.mul(9, 9, 21)
     asm.lsl_imm(9, 9, 3)
     asm.add_imm(9, 9, 256)
-    emit_mmap_anon(asm, 9, 25, EXIT_MMAP_FAIL)
+    _emit_alloc_pretouched(asm, 9, 25, "m2_scr")
     # Layout in scratch (16-byte aligned!)
     asm.add_imm(9, 21, 1)
     asm.lsr_imm(9, 9, 1)
@@ -618,7 +652,8 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.str(10, WS, WS_HESTON_TMPP)
     asm.add(10, 10, 9)
     asm.str(10, WS, HCTX_T_COS)
-    asm.lsl_imm(11, 21, 9)            # n_k * 512
+    asm.lsl_imm(11, 21, 10)           # n_k * 1024
+    asm.add(11, 11, 21, shift_lsl=8)  # n_k * 1280
     asm.add(10, 10, 11)
     asm.str(10, WS, HCTX_T_SIN)
 
@@ -828,6 +863,8 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.str(13, WS, HCTX_W_ARR)
     asm.str(15, WS, 0x0B0)            # starts_ptr
 
+    asm.adr(9, "c_kconst")
+    asm.ldr_d(13, 9, 0)               # sum_w = 0.0
     asm.movz(10, 0)
     asm.label("_m3_kchk")
     asm.cmp(10, 21)
@@ -836,9 +873,11 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     _emit_check_gt0(asm, 0, "_fail_domain")
     asm.ldr_d_reg_lsl3(0, 13, 10)
     _emit_check_ge0(asm, 0, "_fail_domain")
+    asm.fadd_d(13, 13, 0)
     asm.add_imm(10, 10, 1)
     asm.b("_m3_kchk")
     asm.label("_m3_kchk_dn")
+    _emit_check_gt0(asm, 13, "_fail_domain")  # reject all-zero calibration weights!
 
     asm.movz(10, 0)
     asm.label("_m3_schk")
@@ -860,22 +899,22 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.b("_m3_schk")
     asm.label("_m3_schk_dn")
 
-    # Output: n_s * (8 + n_k) doubles
+    # Output: n_s * (8 + n_k) doubles (capped & pre-touched!)
     asm.add_imm(26, 21, 8)            # out_per_s
     asm.mul(9, 22, 26)
     asm.str(9, WS, WS_OUT_DOUBLES)
     asm.lsl_imm(10, 9, 3)
     asm.add_imm(10, 10, HEADER_BYTES)
     asm.str(10, WS, WS_OUT_BYTES)
-    emit_mmap_anon(asm, 10, 24, EXIT_MMAP_FAIL)
+    _emit_alloc_pretouched(asm, 10, 24, "m3_out")
     asm.str(24, WS, WS_OUT_BUF)
 
-    # Scratch: k_log, s_scale, p0, pp, pm (5*n_k), J (5*n_k), T_cos (64*n_k), T_sin (64*n_k) -> 140*n_k*8 + 256
-    asm.movz(9, 140)
+    # Scratch: k_log, s_scale, p0, pp, pm (5*n_k), J (5*n_k), T_cos (160*n_k), T_sin (160*n_k)
+    asm.movz(9, 10 + 2 * QUAD_N)
     asm.mul(9, 9, 21)
     asm.lsl_imm(9, 9, 3)
     asm.add_imm(9, 9, 256)
-    emit_mmap_anon(asm, 9, 25, EXIT_MMAP_FAIL)
+    _emit_alloc_pretouched(asm, 9, 25, "m3_scr")
 
     asm.add_imm(9, 21, 1)
     asm.lsr_imm(9, 9, 1)
@@ -894,7 +933,8 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.add(11, 9, 9, shift_lsl=2)    # 5 * aligned_nk_bytes
     asm.add(10, 10, 11)
     asm.str(10, WS, HCTX_T_COS)
-    asm.lsl_imm(11, 21, 9)            # n_k * 512
+    asm.lsl_imm(11, 21, 10)           # n_k * 1024
+    asm.add(11, 11, 21, shift_lsl=8)  # n_k * 1280
     asm.add(10, 10, 11)
     asm.str(10, WS, HCTX_T_SIN)
 
@@ -955,14 +995,14 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.cbz(0, "_fail_domain")
 
     asm.add(23, 22, 21, shift_lsl=3)   # ya
-    # Output: 6 * n doubles
+    # Output: 6 * n doubles (capped & pre-touched!)
     asm.add(9, 21, 21, shift_lsl=1)    # 3*n
     asm.lsl_imm(9, 9, 1)               # 6*n
     asm.str(9, WS, WS_OUT_DOUBLES)
     asm.lsl_imm(10, 9, 3)
     asm.add_imm(10, 10, HEADER_BYTES)
     asm.str(10, WS, WS_OUT_BYTES)
-    emit_mmap_anon(asm, 10, 24, EXIT_MMAP_FAIL)
+    _emit_alloc_pretouched(asm, 10, 24, "m4_out")
     asm.str(24, WS, WS_OUT_BUF)
 
     asm.isb()

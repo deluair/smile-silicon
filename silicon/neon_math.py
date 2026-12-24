@@ -12,7 +12,7 @@ import math
 import struct
 
 from silicon.arm64 import FP, LR, SP, Arm64Asm
-from silicon.quadrature_constants import QUAD_U, QUAD_U2_P025, QUAD_W
+from silicon.quadrature_constants import QUAD_N, QUAD_U, QUAD_U2_P025, QUAD_W
 
 # Workspace base register (callee-saved across every routine)
 WS = 28
@@ -184,7 +184,7 @@ def emit_math_rodata(asm: Arm64Asm) -> None:
     )
     asm.add_rodata("c_cody_tbl", _pack_f64x2(*cody_vals), align=16)
 
-    # 6. Single-branch [8/8] minimax rational erfcx(y) on [0, 6.0] (max rel err 1.0e-15!)
+    # 6. Single-branch [8/8] minimax rational erfcx(y) on [0, 6.0] (max rel err 9.4e-16 < 1e-15!)
     # [0]=6.0, [16]=INV_SQRT_2, [32]=-0.5, [48]=0.5, [64]=0.0, [80]=sign_bit (u64)
     # [96..224]=P0..P8 (9 entries), [240..368]=Q0..Q8 (9 entries)
     erfcx88_vals = (
@@ -193,35 +193,35 @@ def emit_math_rodata(asm: Arm64Asm) -> None:
     e88 = bytearray(_pack_f64x2(*erfcx88_vals))
     e88.extend(struct.pack("<QQ", 0x8000000000000000, 0x8000000000000000))  # [80]
     p8 = (
-        1.0,
-        1.6557468046716683,
-        1.3729681520359744,
-        0.701972626728496,
-        0.23556156985713944,
-        0.0515710346693841,
-        0.006827433544464115,
-        0.00042472499181083823,
-        1.3909933760776161e-11,
+        0.9999999999999998,
+        1.6672315934673603,
+        1.3904258844480892,
+        0.7151780640843728,
+        0.24155957764438413,
+        0.053275335960641226,
+        0.007114198775552035,
+        0.00044729581963082773,
+        1.121938400760385e-11,
     )
     q8 = (
         1.0,
-        2.7841259717671574,
-        3.5145178971487017,
-        2.6358082105313962,
-        1.2896012428696204,
-        0.4235659763242536,
-        0.09178425107067278,
-        0.012101276244884152,
-        0.0007528067868186317,
+        2.795610760562809,
+        3.5449348259779514,
+        2.671850687884005,
+        1.3144913668892133,
+        0.4344521214375822,
+        0.09482497021009025,
+        0.012609559814944625,
+        0.000792812302965745,
     )
     e88.extend(_pack_f64x2(*p8))
     e88.extend(_pack_f64x2(*q8))
     asm.add_rodata("c_erfcx88", bytes(e88), align=16)
 
-    # 7. 64-point 2-panel composite Gauss-Legendre tables (512B each, 16B aligned)
-    asm.add_rodata("c_quad_u", struct.pack("<64d", *QUAD_U), align=16)
-    asm.add_rodata("c_quad_w", struct.pack("<64d", *QUAD_W), align=16)
-    asm.add_rodata("c_quad_u2p", struct.pack("<64d", *QUAD_U2_P025), align=16)
+    # 7. 160-point 2-panel Kahl-Jäckel exponential-mapped Gauss-Legendre tables (1280B each, 16B aligned)
+    asm.add_rodata("c_quad_u", struct.pack(f"<{QUAD_N}d", *QUAD_U), align=16)
+    asm.add_rodata("c_quad_w", struct.pack(f"<{QUAD_N}d", *QUAD_W), align=16)
+    asm.add_rodata("c_quad_u2p", struct.pack(f"<{QUAD_N}d", *QUAD_U2_P025), align=16)
 
 
 def emit_exp_2d(asm: Arm64Asm, fn_label: str = "_exp_2d") -> None:
@@ -829,9 +829,9 @@ def emit_atan2_2d(asm: Arm64Asm, fn_label: str = "_atan2_2d") -> None:
     asm.ldp_q(16, 17, 9, 0)    # 0.0, 1.0
     asm.ldp_q(18, 19, 9, 32)   # T_PI8, PI4
 
-    # Save quadrant signs
-    asm.fcmlt_2d_zero(14, 1)   # x < 0
-    asm.fcmlt_2d_zero(15, 0)   # y < 0
+    # Save IEEE-754 sign bits (handles -0.0 correctly: atan2(-0.0, -1.0) == -pi!)
+    asm.sshr_2d(14, 1, 63)     # signbit(x)
+    asm.sshr_2d(15, 0, 63)     # signbit(y)
 
     asm.fabs_2d(2, 1)          # ax
     asm.fabs_2d(3, 0)          # ay
@@ -906,12 +906,12 @@ def emit_atan2_4d(asm: Arm64Asm, fn_label: str = "_atan2_4d") -> None:
     asm.ldp_q(16, 17, 9, 0)    # 0.0, 1.0
     asm.ldp_q(18, 19, 9, 32)   # T_PI8, PI4
 
-    # Save quadrant signs into workspace scratch
-    asm.fcmlt_2d_zero(20, 1)   # x0 < 0
-    asm.fcmlt_2d_zero(21, 0)   # y0 < 0
+    # Save IEEE-754 sign bits into workspace scratch (handles -0.0 correctly!)
+    asm.sshr_2d(20, 1, 63)     # signbit(x0)
+    asm.sshr_2d(21, 0, 63)     # signbit(y0)
     asm.stp_q(20, 21, WS, WS_MATH_0)
-    asm.fcmlt_2d_zero(22, 3)   # x1 < 0
-    asm.fcmlt_2d_zero(23, 2)   # y1 < 0
+    asm.sshr_2d(22, 3, 63)     # signbit(x1)
+    asm.sshr_2d(23, 2, 63)     # signbit(y1)
     asm.stp_q(22, 23, WS, WS_MATH_2)
 
     # Octant reduction for both pairs simultaneously

@@ -36,6 +36,39 @@
       "mpmath_50d_iv": 0.17962187775700778
     },
     {
+      "name": "near_atm_z_1p1e-4_spx",
+      "F": 1568.4476544685333,
+      "K": 1568.4279189890635,
+      "T": 0.14520547945205478,
+      "alpha": 7.1048,
+      "beta": 0.5,
+      "rho": -0.7447,
+      "nu": 1.5683,
+      "mpmath_50d_iv": 0.1796297977474994
+    },
+    {
+      "name": "near_atm_z_1p1e-4_btc",
+      "F": 49482.23,
+      "K": 49481.13592197013,
+      "T": 0.09778082191780821,
+      "alpha": 0.5669,
+      "beta": 1.0,
+      "rho": -0.3883,
+      "nu": 2.8203,
+      "mpmath_50d_iv": 0.5867418204387718
+    },
+    {
+      "name": "near_atm_z_5e-3_high_rho",
+      "F": 100.0,
+      "K": 99.9000499833375,
+      "T": 1.0,
+      "alpha": 0.2,
+      "beta": 1.0,
+      "rho": 0.95,
+      "nu": 1.0,
+      "mpmath_50d_iv": 0.203120306248584
+    },
+    {
       "name": "spx_otm_put_1200",
       "F": 1568.4476544685333,
       "K": 1200.0,
@@ -94,6 +127,7 @@
   "heston_ql_scipy_cases": [
     {
       "name": "spx_53d_atm",
+      "group": "core",
       "F": 1568.45,
       "K": 1570.0,
       "T": 0.14520547945205478,
@@ -106,11 +140,14 @@
       "rho": -0.75,
       "feller_margin": -0.22250000000000003,
       "quantlib_price": 41.480569703844665,
-      "scipy_quad_price": 41.480569703844516,
-      "ql_vs_scipy_abs": 1.4921397450962104e-13
+      "scipy_quad_price": 41.48056970384429,
+      "ql_vs_scipy_abs": 3.765876499528531e-13,
+      "ql_vs_scipy_price_rel": 9.078651827627916e-15,
+      "ql_vs_scipy_fwd_rel": 2.4010178835975206e-16
     },
     {
       "name": "spx_53d_otm_put",
+      "group": "core",
       "F": 1568.45,
       "K": 1300.0,
       "T": 0.14520547945205478,
@@ -123,11 +160,14 @@
       "rho": -0.75,
       "feller_margin": -0.22250000000000003,
       "quantlib_price": 270.19841660641987,
-      "scipy_quad_price": 270.1984166064194,
-      "ql_vs_scipy_abs": 4.547473508864641e-13
+      "scipy_quad_price": 270.19841660641964,
+      "ql_vs_scipy_abs": 2.2737367544323206e-13,
+      "ql_vs_scipy_price_rel": 8.415063207954783e-16,
+      "ql_vs_scipy_fwd_rel": 1.4496711750022765e-16
     },
     {
       "name": "spx_53d_deep_put",
+      "group": "core",
       "F": 1568.45,
       "K": 1100.0,
       "T": 0.14520547945205478,
@@ -140,11 +180,14 @@
       "rho": -0.75,
       "feller_margin": -0.22250000000000003,
       "quantlib_price": 468.48879394748855,
-      "scipy_quad_price": 468.4887939474879,
-      "ql_vs_scipy_abs": 6.252776074688882e-13
+      "scipy_quad_price": 468.4887939474884,
+      "ql_vs_scipy_abs": 1.7053025658242404e-13,
+      "ql_vs_scipy_price_rel": 3.6400071631497405e-16,
+      "ql_vs_scipy_fwd_rel": 1.0872533812517073e-16
     },
     {
       "name": "spx_53d_otm_call",
+      "group": "core",
       "F": 1568.45,
       "K": 1750.0,
       "T": 0.14520547945205478,
@@ -158,10 +201,13 @@
       "feller_margin": -0.22250000000000003,
       "quantlib_price": 0.43495206974015926,
       "scipy_quad_price": 0.43495206973952516,
-      "ql_vs_scipy_abs": 6.341038805146582e-13
+      "ql_vs_scipy_abs": 6.341038805146582e-13,
+      "ql_vs_scipy_price_rel": 1.4578707049132948e-12,
+      "ql_vs_scipy_fwd_rel": 4.042869587903077e-16
     },
     {
       "name": "btc_36d_otm_call",
+      "group": "core",
       "F": 49482.23,
       "K": 60000.0,
       "T": 0.09863013698630137,
@@ -175,10 +221,13 @@
       "feller_margin": 0.9600000000000004,
       "quantlib_price": 701.2036759294267,
       "scipy_quad_price": 701.2036759294278,
-      "ql_vs_scipy_abs": 1.1368683772161603e-12
+      "ql_vs_scipy_abs": 1.1368683772161603e-12,
+      "ql_vs_scipy_price_rel": 1.6213097795148748e-15,
+      "ql_vs_scipy_fwd_rel": 2.2975285819094253e-17
     },
     {
       "name": "btc_36d_otm_put",
+      "group": "core",
       "F": 49482.23,
       "K": 35000.0,
       "T": 0.09863013698630137,
@@ -192,10 +241,13 @@
       "feller_margin": 0.9600000000000004,
       "quantlib_price": 14651.830098705366,
       "scipy_quad_price": 14651.830098705366,
-      "ql_vs_scipy_abs": 0.0
+      "ql_vs_scipy_abs": 0.0,
+      "ql_vs_scipy_price_rel": 0.0,
+      "ql_vs_scipy_fwd_rel": 0.0
     },
     {
       "name": "long_2y_feller_viol",
+      "group": "core",
       "F": 100.0,
       "K": 110.0,
       "T": 2.0,
@@ -208,11 +260,14 @@
       "rho": -0.8,
       "feller_margin": -0.66,
       "quantlib_price": 3.8093946408546744,
-      "scipy_quad_price": 3.809394640854683,
-      "ql_vs_scipy_abs": 8.43769498715119e-15
+      "scipy_quad_price": 3.8093946408546695,
+      "ql_vs_scipy_abs": 4.884981308350689e-15,
+      "ql_vs_scipy_price_rel": 1.2823510738322198e-15,
+      "ql_vs_scipy_fwd_rel": 4.884981308350689e-17
     },
     {
       "name": "short_7d_feller_ok",
+      "group": "core",
       "F": 100.0,
       "K": 100.0,
       "T": 0.019178082191780823,
@@ -225,22 +280,124 @@
       "rho": -0.5,
       "feller_margin": 0.47,
       "quantlib_price": 1.6524228067225635,
-      "scipy_quad_price": 1.6524228067225675,
-      "ql_vs_scipy_abs": 3.9968028886505635e-15
+      "scipy_quad_price": 1.6524228067225817,
+      "ql_vs_scipy_abs": 1.8207657603852567e-14,
+      "ql_vs_scipy_price_rel": 1.1018764404472041e-14,
+      "ql_vs_scipy_fwd_rel": 1.8207657603852566e-16
+    },
+    {
+      "name": "btc_29jan_sv4_k15k",
+      "group": "btc_sv4_wing",
+      "F": 49482.23,
+      "K": 15000.0,
+      "T": 0.09863013698630137,
+      "days": 36,
+      "r": 0.0,
+      "v0": 0.4355,
+      "kappa": 3.0025,
+      "theta": 0.5803,
+      "sigma_v": 4.0,
+      "rho": -0.3674,
+      "feller_margin": -12.5152985,
+      "quantlib_price": 34484.462289420524,
+      "scipy_quad_price": 34484.46228942053,
+      "ql_vs_scipy_abs": 7.275957614183426e-12,
+      "ql_vs_scipy_price_rel": 2.109923464404899e-16,
+      "ql_vs_scipy_fwd_rel": 1.4704182924220321e-16
+    },
+    {
+      "name": "btc_29jan_sv4_k120k",
+      "group": "btc_sv4_wing",
+      "F": 49482.23,
+      "K": 120000.0,
+      "T": 0.09863013698630137,
+      "days": 36,
+      "r": 0.0,
+      "v0": 0.4355,
+      "kappa": 3.0025,
+      "theta": 0.5803,
+      "sigma_v": 4.0,
+      "rho": -0.3674,
+      "feller_margin": -12.5152985,
+      "quantlib_price": 1.4516757371799944,
+      "scipy_quad_price": 1.4516757371820859,
+      "ql_vs_scipy_abs": 2.09143813378887e-12,
+      "ql_vs_scipy_price_rel": 1.4407061303157522e-12,
+      "ql_vs_scipy_fwd_rel": 4.226644865821265e-17
+    },
+    {
+      "name": "btc_26mar_sv4_k200k",
+      "group": "btc_sv4_wing",
+      "F": 49767.42,
+      "K": 200000.0,
+      "T": 0.25205479452054796,
+      "days": 92,
+      "r": 0.0,
+      "v0": 0.2771,
+      "kappa": 6.4776,
+      "theta": 0.6127,
+      "sigma_v": 4.0,
+      "rho": -0.4051,
+      "feller_margin": -8.06234896,
+      "quantlib_price": 1.9154552895574157,
+      "scipy_quad_price": 1.915455289541569,
+      "ql_vs_scipy_abs": 1.584665731968471e-11,
+      "ql_vs_scipy_price_rel": 8.273049966870974e-12,
+      "ql_vs_scipy_fwd_rel": 3.184142822690971e-16
+    },
+    {
+      "name": "btc_24sep_sv4_k220k",
+      "group": "btc_sv4_wing",
+      "F": 50713.61,
+      "K": 220000.0,
+      "T": 0.7506849315068493,
+      "days": 274,
+      "r": 0.0,
+      "v0": 0.0886,
+      "kappa": 5.0325,
+      "theta": 0.5754,
+      "sigma_v": 4.0,
+      "rho": -0.4291,
+      "feller_margin": -10.208599,
+      "quantlib_price": 62.970205860824755,
+      "scipy_quad_price": 62.9702058608309,
+      "ql_vs_scipy_abs": 6.146194664324867e-12,
+      "ql_vs_scipy_price_rel": 9.760480500744177e-14,
+      "ql_vs_scipy_fwd_rel": 1.2119418563034393e-16
+    },
+    {
+      "name": "spx_53d_m3820_k1790",
+      "group": "spx_extreme_tail",
+      "F": 1568.4476544685333,
+      "K": 1790.0,
+      "T": 0.14520547945205478,
+      "days": 53,
+      "r": 0.0006083794699427381,
+      "v0": 0.01947472808470569,
+      "kappa": 1.2599889747010966,
+      "theta": 0.029498068758422282,
+      "sigma_v": 1.3576607907710327,
+      "rho": -0.9322448347687292,
+      "feller_margin": -1.768908339975852,
+      "quantlib_price": 0.00013738058638726553,
+      "scipy_quad_price": 0.00013738058624908274,
+      "ql_vs_scipy_abs": 1.3818278661072159e-13,
+      "ql_vs_scipy_price_rel": 1.0058392556294991e-09,
+      "ql_vs_scipy_fwd_rel": 8.810162469690113e-17
     }
   ],
   "sabr_calib_scipy": {
     "spx_beta_0_5": {
-      "alpha": 7.104751087113619,
-      "rho": -0.7447229995021265,
-      "nu": 1.5682749792595616,
-      "rmse_iv": 0.006146940246500573
+      "alpha": 7.104751082207292,
+      "rho": -0.7447229979084943,
+      "nu": 1.5682749824207802,
+      "rmse_iv": 0.00614694024650057
     },
     "deribit_btc_29JAN27_beta_1_0": {
-      "alpha": 0.5669296897082226,
-      "rho": -0.3882915824922125,
-      "nu": 2.8202707913290075,
-      "rmse_iv": 0.01459162534068345
+      "alpha": 0.5669231662245112,
+      "rho": -0.38815414545054394,
+      "nu": 2.8201317290154773,
+      "rmse_iv": 0.014620484242771388
     }
   }
 }

@@ -203,12 +203,30 @@ def _derive_spx_smile(rnd_tar_bytes: bytes) -> tuple[bytes, dict]:
     return csv_bytes, meta
 
 
+def _json_loads_no_duplicates(text: str) -> dict:
+    """Parse JSON while failing closed on duplicate object keys."""
+
+    def _check_pairs(pairs: list[tuple[str, object]]) -> dict:
+        obj: dict = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError(f"Duplicate JSON key detected: {k!r}")
+            obj[k] = v
+        return obj
+
+    obj = json.loads(text, object_pairs_hook=_check_pairs)
+    if not isinstance(obj, dict):
+        raise TypeError("Top-level manifest JSON must be an object")
+    return obj
+
+
 def _derive_deribit_smiles(raw_json_bytes: bytes, snapshot_utc: dt.datetime) -> tuple[bytes, dict]:
+    import numpy as np
     import pandas as pd
 
     payload = json.loads(raw_json_bytes.decode("utf-8"))
     records = payload.get("result", [])
-    by_expiry: dict[str, list[dict]] = {}
+    raw_by_expiry: dict[str, list[dict]] = {}
 
     for rec in records:
         inst = rec.get("instrument_name", "")
@@ -235,41 +253,67 @@ def _derive_deribit_smiles(raw_json_bytes: bytes, snapshot_utc: dt.datetime) -> 
         mark_iv = float(mark_iv_pct) / 100.0
         if fwd <= 0.0 or mark_coin <= 0.0 or not (0.05 <= mark_iv <= 3.0):
             continue
-        is_call = opt_type == "C"
-        # Strict OTM selection per strike: calls for K >= F, puts for K < F
-        if (is_call and strike < fwd) or ((not is_call) and strike >= fwd):
-            continue
-        # Require non-zero two-sided book or material open interest so illiquid dust is excluded
-        has_book = (bid_coin is not None and ask_coin is not None and float(bid_coin) > 0.0 and float(ask_coin) > float(bid_coin))
+        has_book = (
+            bid_coin is not None
+            and ask_coin is not None
+            and float(bid_coin) > 0.0
+            and float(ask_coin) > float(bid_coin)
+        )
         if not has_book and float(oi) < 10.0:
             continue
-        # Forward-equivalent USD premium (Black-76 r = 0 on matched futures contract)
-        fwd_equiv_usd = mark_coin * fwd
-        call_equiv_usd = fwd_equiv_usd if is_call else (fwd_equiv_usd + (fwd - strike))
-        bs_iv = _bs76_iv(fwd, strike, T, 0.0, fwd_equiv_usd, is_call)
-        if bs_iv is None or not (0.05 <= bs_iv <= 3.0):
-            continue
-        by_expiry.setdefault(expiry_str, []).append(
+        raw_by_expiry.setdefault(expiry_str, []).append(
             {
-                "symbol": "BTC",
-                "snapshot_utc": snapshot_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "expiry_label": expiry_str,
-                "expiry_utc": expiry_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "expiry_dt": expiry_dt,
                 "underlying_index": rec.get("underlying_index", ""),
-                "option_type": opt_type,
-                "forward": fwd,
+                "opt_type": opt_type,
+                "raw_fwd": fwd,
                 "strike": strike,
-                "maturity": T,
-                "rate": 0.0,
-                "mark_price_coin": mark_coin,
-                "forward_equiv_usd": fwd_equiv_usd,
-                "call_equiv_usd": call_equiv_usd,
-                "deribit_mark_iv": mark_iv,
-                "market_iv": bs_iv,
-                "open_interest": float(oi),
-                "has_two_sided_book": int(has_book),
+                "T": T,
+                "mark_coin": mark_coin,
+                "mark_iv": mark_iv,
+                "oi": float(oi),
+                "has_book": has_book,
             }
         )
+
+    # Use ONE consistent canonical snapshot forward (median futures forward) per expiry
+    # for OTM selection, forward_equiv_usd, put-call parity call_equiv_usd, IV inversion,
+    # and SABR/Heston calibration (eliminates mixed per-row forward inconsistencies!).
+    by_expiry: dict[str, list[dict]] = {}
+    for expiry_str, recs in raw_by_expiry.items():
+        canon_fwd = float(np.median([r["raw_fwd"] for r in recs]))
+        for r in recs:
+            strike = r["strike"]
+            is_call = r["opt_type"] == "C"
+            if (is_call and strike < canon_fwd) or ((not is_call) and strike >= canon_fwd):
+                continue
+            fwd_equiv_usd = r["mark_coin"] * canon_fwd
+            call_equiv_usd = fwd_equiv_usd if is_call else (fwd_equiv_usd + (canon_fwd - strike))
+            bs_iv = _bs76_iv(canon_fwd, strike, r["T"], 0.0, fwd_equiv_usd, is_call)
+            if bs_iv is None or not (0.05 <= bs_iv <= 3.0):
+                continue
+            by_expiry.setdefault(expiry_str, []).append(
+                {
+                    "symbol": "BTC",
+                    "snapshot_utc": snapshot_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "expiry_label": expiry_str,
+                    "expiry_utc": r["expiry_dt"].strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "underlying_index": r["underlying_index"],
+                    "option_type": r["opt_type"],
+                    "forward": canon_fwd,
+                    "raw_underlying_price": r["raw_fwd"],
+                    "strike": strike,
+                    "maturity": r["T"],
+                    "rate": 0.0,
+                    "mark_price_coin": r["mark_coin"],
+                    "forward_equiv_usd": fwd_equiv_usd,
+                    "call_equiv_usd": call_equiv_usd,
+                    "deribit_mark_iv": r["mark_iv"],
+                    "market_iv": bs_iv,
+                    "open_interest": r["oi"],
+                    "has_two_sided_book": int(r["has_book"]),
+                }
+            )
 
     # Keep the top 3 single-expiry slices by strike count (each expiry >= 15 strikes), NEVER pooled!
     ranked = sorted(
@@ -305,10 +349,11 @@ def _derive_deribit_smiles(raw_json_bytes: bytes, snapshot_utc: dt.datetime) -> 
         "snapshot_utc": snapshot_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "settlement_note": (
             "Deribit BTC options are coin-settled (premiums quoted in BTC per 1 BTC underlying). "
-            "`forward_equiv_usd = mark_price_coin * underlying_price_usd` is the forward-equivalent "
-            "USD premium on the matched futures contract (`underlying_index`, Black-76 r = 0), "
-            "distinct from Deribit's spot-index display value (`mark_price_coin * index_price`). "
-            "All slices are grouped strictly by exact individual expiry date (zero multi-expiry pooling)."
+            "Each individual expiry uses ONE canonical snapshot median futures forward (`forward`, "
+            "Black-76 r = 0 on `underlying_index`) for OTM selection, `forward_equiv_usd = mark_price_coin * forward`, "
+            "put-call parity `call_equiv_usd`, Black-76 IV inversion, and SABR/Heston calibration "
+            "(eliminating mixed per-row forward drift; raw per-instrument `raw_underlying_price` is preserved "
+            "for audit transparency). All slices are grouped strictly by exact individual expiry date (zero pooling)."
         ),
         "n_total_instruments": len(records),
         "n_selected_expiries": len(expiry_summary),
@@ -322,7 +367,31 @@ def verify_manifest(*, require_derived_receipts: bool = False) -> None:
     if not MANIFEST_PATH.is_file():
         print(f"ERROR: Missing manifest: {MANIFEST_PATH}", file=sys.stderr)
         sys.exit(1)
-    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    raw_manifest = MANIFEST_PATH.read_bytes()
+    if b"\r\n" in raw_manifest:
+        print("ERROR: CRLF line ending detected in data/manifest.json", file=sys.stderr)
+        sys.exit(1)
+    try:
+        manifest = _json_loads_no_duplicates(raw_manifest.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, TypeError) as exc:
+        print(f"ERROR: Invalid manifest JSON: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    if manifest.get("schema_version") != 1:
+        print(f"ERROR: Unsupported or missing manifest schema_version: {manifest.get('schema_version')!r}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(manifest.get("generated_utc"), str) or not manifest["generated_utc"]:
+        print("ERROR: Manifest missing `generated_utc` metadata.", file=sys.stderr)
+        sys.exit(1)
+    spx_meta = manifest.get("spx_chain")
+    btc_meta = manifest.get("deribit_btc_chains")
+    if not isinstance(spx_meta, dict) or "forward" not in spx_meta or "n_otm_smile_strikes" not in spx_meta:
+        print("ERROR: Manifest missing required `spx_chain` metadata.", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(btc_meta, dict) or not isinstance(btc_meta.get("expiries"), list) or not btc_meta["expiries"]:
+        print("ERROR: Manifest missing required `deribit_btc_chains` metadata.", file=sys.stderr)
+        sys.exit(1)
+
     files = manifest.get("files")
     if not isinstance(files, list) or len(files) == 0:
         print("ERROR: Manifest `files` list is missing or empty.", file=sys.stderr)
@@ -384,7 +453,41 @@ def verify_manifest(*, require_derived_receipts: bool = False) -> None:
         )
         sys.exit(1)
 
-    print(f"Verified all {len(files)} pinned manifest SHA-256 receipts (read-only).")
+    # Exact physical file-set check on disk inside data/ (reject unlisted files or subdirectories!)
+    physical: set[str] = set()
+    for child in sorted(DATA_DIR.iterdir()):
+        if child.name == "manifest.json":
+            continue
+        if not child.is_file():
+            print(f"ERROR: Unexpected non-file entry in data/: {child.name}", file=sys.stderr)
+            sys.exit(1)
+        physical.add(f"data/{child.name}")
+    unlisted = sorted(physical - seen)
+    if unlisted:
+        print(f"ERROR: Unlisted physical file(s) found in data/: {unlisted}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Verified all {len(files)} pinned manifest SHA-256 receipts (read-only, exact disk set).")
+
+
+def recompute_derived_offline() -> None:
+    """Re-derive cleaned CSVs strictly from already pinned local primary snapshots (zero network)."""
+    manifest = _json_loads_no_duplicates(MANIFEST_PATH.read_text(encoding="utf-8"))
+    snap_str = manifest["deribit_btc_chains"]["snapshot_utc"]
+    snapshot_utc = dt.datetime.strptime(snap_str, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
+    deribit_json_bytes = (DATA_DIR / "deribit_btc_options.json").read_bytes()
+    deribit_csv_bytes, deribit_meta = _derive_deribit_smiles(deribit_json_bytes, snapshot_utc)
+    (DATA_DIR / "deribit_btc_smiles.csv").write_bytes(deribit_csv_bytes)
+    manifest["deribit_btc_chains"] = deribit_meta
+    for entry in manifest["files"]:
+        if entry["file"] == "data/deribit_btc_smiles.csv":
+            entry["size_bytes"] = len(deribit_csv_bytes)
+            entry["sha256"] = sha256_bytes(deribit_csv_bytes)
+    MANIFEST_PATH.write_bytes((json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
+    print(
+        f"Recomputed data/deribit_btc_smiles.csv offline from pinned snapshot ({snap_str}) "
+        f"with 1 canonical median forward per expiry."
+    )
 
 
 def pin_optional_receipt(rel_path: str) -> None:
@@ -459,6 +562,11 @@ def main() -> None:
     grp = parser.add_mutually_exclusive_group()
     grp.add_argument("--verify", action="store_true", help="Read-only SHA-256 manifest verification (default).")
     grp.add_argument("--refresh", action="store_true", help="Download fresh snapshots and update manifest.")
+    grp.add_argument(
+        "--recompute-derived",
+        action="store_true",
+        help="Offline re-derivation of cleaned CSVs from pinned local snapshots.",
+    )
     parser.add_argument(
         "--require-receipts",
         action="store_true",
@@ -468,6 +576,8 @@ def main() -> None:
 
     if args.refresh:
         refresh_data()
+    elif args.recompute_derived:
+        recompute_derived_offline()
     else:
         verify_manifest(require_derived_receipts=args.require_receipts)
 

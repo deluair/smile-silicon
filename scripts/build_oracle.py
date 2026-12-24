@@ -75,7 +75,11 @@ def scipy_heston_call(F: float, K: float, T: float, r: float, v0: float, kappa: 
         phi = heston_cf_little_trap(u, T, v0, kappa, theta, sigma_v, rho)
         return (cmath.exp(1j * u * k) * phi).real / (u * u + 0.25)
 
-    val, _ = integrate.quad(integrand, 0.0, np.inf, epsabs=1e-13, epsrel=1e-13, limit=500)
+    # Multi-panel adaptive quadrature for rock-solid convergence across both deep BTC wings & slow-decay regimes
+    val = 0.0
+    for a, b in ((0.0, 20.0), (20.0, 120.0), (120.0, 600.0), (600.0, 2500.0), (2500.0, 10000.0)):
+        v, _ = integrate.quad(integrand, a, b, epsabs=1e-14, epsrel=1e-13, limit=500)
+        val += v
     return df * (F - math.sqrt(F * K) / math.pi * val)
 
 
@@ -141,6 +145,9 @@ def main() -> None:
         ("exact_atm", F_spx, F_spx, T_spx, 7.1048, 0.5, -0.7447, 1.5683),
         ("near_atm_1e-10_pos", F_spx, F_spx * (1.0 + 1e-10), T_spx, 7.1048, 0.5, -0.7447, 1.5683),
         ("near_atm_1e-10_neg", F_spx, F_spx * (1.0 - 1e-10), T_spx, 7.1048, 0.5, -0.7447, 1.5683),
+        ("near_atm_z_1p1e-4_spx", F_spx, F_spx * math.exp(-1.1e-4 * 7.1048 / (1.5683 * math.sqrt(F_spx))), T_spx, 7.1048, 0.5, -0.7447, 1.5683),
+        ("near_atm_z_1p1e-4_btc", 49482.23, 49482.23 * math.exp(-1.1e-4 * 0.5669 / 2.8203), 35.69 / 365.0, 0.5669, 1.0, -0.3883, 2.8203),
+        ("near_atm_z_5e-3_high_rho", 100.0, 100.0 * math.exp(-5e-3 * 0.2 / 1.0), 1.0, 0.2, 1.0, 0.95, 1.0),
         ("spx_otm_put_1200", F_spx, 1200.0, T_spx, 7.1048, 0.5, -0.7447, 1.5683),
         ("spx_otm_call_1750", F_spx, 1750.0, T_spx, 7.1048, 0.5, -0.7447, 1.5683),
         ("lognormal_beta1_btc", 49482.23, 70000.0, 35.69 / 365.0, 0.5669, 1.0, -0.3883, 2.8203),
@@ -156,30 +163,41 @@ def main() -> None:
             }
         )
 
-    # 2. Exact QuantLib (192-pt) + scipy.integrate.quad Heston cases
+    # 2. Exact QuantLib (192-pt) + scipy.integrate.quad Heston cases (including sigma_v = 4.0 BTC deep wings!)
     heston_specs = [
-        ("spx_53d_atm", 1568.45, 1570.0, 53, 0.00060838, 0.035, 2.5, 0.04, 0.65, -0.75),
-        ("spx_53d_otm_put", 1568.45, 1300.0, 53, 0.00060838, 0.035, 2.5, 0.04, 0.65, -0.75),
-        ("spx_53d_deep_put", 1568.45, 1100.0, 53, 0.00060838, 0.035, 2.5, 0.04, 0.65, -0.75),
-        ("spx_53d_otm_call", 1568.45, 1750.0, 53, 0.00060838, 0.035, 2.5, 0.04, 0.65, -0.75),
-        ("btc_36d_otm_call", 49482.23, 60000.0, 36, 0.0, 0.36, 3.0, 0.40, 1.20, -0.35),
-        ("btc_36d_otm_put", 49482.23, 35000.0, 36, 0.0, 0.36, 3.0, 0.40, 1.20, -0.35),
-        ("long_2y_feller_viol", 100.0, 110.0, 730, 0.04, 0.04, 1.5, 0.05, 0.90, -0.80),
-        ("short_7d_feller_ok", 100.0, 100.0, 7, 0.02, 0.09, 4.0, 0.09, 0.50, -0.50),
+        ("spx_53d_atm", 1568.45, 1570.0, 53, 0.00060838, 0.035, 2.5, 0.04, 0.65, -0.75, "core"),
+        ("spx_53d_otm_put", 1568.45, 1300.0, 53, 0.00060838, 0.035, 2.5, 0.04, 0.65, -0.75, "core"),
+        ("spx_53d_deep_put", 1568.45, 1100.0, 53, 0.00060838, 0.035, 2.5, 0.04, 0.65, -0.75, "core"),
+        ("spx_53d_otm_call", 1568.45, 1750.0, 53, 0.00060838, 0.035, 2.5, 0.04, 0.65, -0.75, "core"),
+        ("btc_36d_otm_call", 49482.23, 60000.0, 36, 0.0, 0.36, 3.0, 0.40, 1.20, -0.35, "core"),
+        ("btc_36d_otm_put", 49482.23, 35000.0, 36, 0.0, 0.36, 3.0, 0.40, 1.20, -0.35, "core"),
+        ("long_2y_feller_viol", 100.0, 110.0, 730, 0.04, 0.04, 1.5, 0.05, 0.90, -0.80, "core"),
+        ("short_7d_feller_ok", 100.0, 100.0, 7, 0.02, 0.09, 4.0, 0.09, 0.50, -0.50, "core"),
+        # Fitted BTC sigma_v = 4.0 deep-wing stress cases (exact integer days for QuantLib + SciPy parity!)
+        ("btc_29jan_sv4_k15k", 49482.23, 15000.0, 36, 0.0, 0.4355, 3.0025, 0.5803, 4.0, -0.3674, "btc_sv4_wing"),
+        ("btc_29jan_sv4_k120k", 49482.23, 120000.0, 36, 0.0, 0.4355, 3.0025, 0.5803, 4.0, -0.3674, "btc_sv4_wing"),
+        ("btc_26mar_sv4_k200k", 49767.42, 200000.0, 92, 0.0, 0.2771, 6.4776, 0.6127, 4.0, -0.4051, "btc_sv4_wing"),
+        ("btc_24sep_sv4_k220k", 50713.61, 220000.0, 274, 0.0, 0.0886, 5.0325, 0.5754, 4.0, -0.4291, "btc_sv4_wing"),
+        # SPX grid slow-decay extreme wing (model 3820, K=1790 -> true price +0.000137381)
+        ("spx_53d_m3820_k1790", F_spx, 1790.0, 53, float(spx["rate"].iloc[0]), 0.01947472808470569, 1.2599889747010966, 0.029498068758422282, 1.3576607907710327, -0.9322448347687292, "spx_extreme_tail"),
     ]
     heston_cases = []
-    for name, F, K, days, r, v0, ka, th, sv, rh in heston_specs:
+    for name, F, K, days, r, v0, ka, th, sv, rh, group in heston_specs:
         ql_p, T_ex = ql_heston_call(F, K, days, r, v0, ka, th, sv, rh)
         sc_p = scipy_heston_call(F, K, T_ex, r, v0, ka, th, sv, rh)
+        diff = abs(ql_p - sc_p)
         heston_cases.append(
             {
                 "name": name,
+                "group": group,
                 "F": F, "K": K, "T": T_ex, "days": days, "r": r,
                 "v0": v0, "kappa": ka, "theta": th, "sigma_v": sv, "rho": rh,
                 "feller_margin": 2.0 * ka * th - sv * sv,
                 "quantlib_price": ql_p,
                 "scipy_quad_price": sc_p,
-                "ql_vs_scipy_abs": abs(ql_p - sc_p),
+                "ql_vs_scipy_abs": diff,
+                "ql_vs_scipy_price_rel": diff / max(abs(sc_p), 1e-30),
+                "ql_vs_scipy_fwd_rel": diff / F,
             }
         )
 

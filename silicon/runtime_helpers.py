@@ -230,7 +230,7 @@ def emit_read_private_input_subroutine(
     asm.b(rd_loop)
 
     asm.label(rd_done)
-    # Close fd_in (retry on EINTR)
+    # Close fd_in (retry on EINTR; fail closed with EXIT_IO_READ on any other error!)
     cl_retry = f"{fn_label}_cl_retry"
     cl_ok = f"{fn_label}_cl_ok"
     asm.label(cl_retry)
@@ -240,6 +240,7 @@ def emit_read_private_input_subroutine(
     asm.b_cond("cc", cl_ok)
     asm.cmp_imm(0, EINTR)
     asm.b_cond("eq", cl_retry)
+    emit_exit(asm, EXIT_IO_READ)
     asm.label(cl_ok)
 
     asm.mov(0, 13)  # x0 = private buf_ptr

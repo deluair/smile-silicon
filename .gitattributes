@@ -10,3 +10,4 @@
 *.jpg binary
 *.gz binary
 *.bin binary
+dist/smile_arm64 binary
