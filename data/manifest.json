@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "generated_utc": "2026-12-24T15:22:19Z",
+  "spx_chain": {
+    "source": "CRAN RND v1.2 (sp500.2013.06.24.rda, originally Cboe Delayed Quote Table)",
+    "quote_date": "2013-06-24",
+    "expiry_label": "2013-08-16",
+    "spot": 1573.09,
+    "forward": 1568.4476544685333,
+    "days_to_expiry": 53.0,
+    "maturity_years": 0.14520547945205478,
+    "fred_dtb3_discount_rate": 0.0006,
+    "rate": 0.0006083794699427381,
+    "div_yield": 0.02096203870146361,
+    "n_raw_strikes": 173,
+    "n_otm_smile_strikes": 146,
+    "strike_min": 1000.0,
+    "strike_max": 1810.0
+  },
+  "deribit_btc_chains": {
+    "source": "Deribit Public API v2 (get_book_summary_by_currency?currency=BTC&kind=option)",
+    "snapshot_utc": "2026-12-24T15:22:19Z",
+    "settlement_note": "Deribit BTC options are coin-settled (premiums quoted in BTC per 1 BTC underlying). `forward_equiv_usd = mark_price_coin * underlying_price_usd` is the forward-equivalent USD premium on the matched futures contract (`underlying_index`, Black-76 r = 0), distinct from Deribit's spot-index display value (`mark_price_coin * index_price`). All slices are grouped strictly by exact individual expiry date (zero multi-expiry pooling).",
+    "n_total_instruments": 1056,
+    "n_selected_expiries": 3,
+    "expiries": [
+      {
+        "expiry_label": "29JAN27",
+        "expiry_utc": "2027-01-29T08:00:00Z",
+        "maturity_years": 0.09778859081684424,
+        "days_to_expiry": 35.69,
+        "forward_usd": 49482.23,
+        "n_strikes": 76,
+        "strike_min": 15000.0,
+        "strike_max": 120000.0
+      },
+      {
+        "expiry_label": "24SEP27",
+        "expiry_utc": "2027-09-24T08:00:00Z",
+        "maturity_years": 0.7498433853373921,
+        "days_to_expiry": 273.69,
+        "forward_usd": 50725.28,
+        "n_strikes": 67,
+        "strike_min": 15000.0,
+        "strike_max": 220000.0
+      },
+      {
+        "expiry_label": "26MAR27",
+        "expiry_utc": "2027-03-26T08:00:00Z",
+        "maturity_years": 0.2512132483510908,
+        "days_to_expiry": 91.69,
+        "forward_usd": 49767.42,
+        "n_strikes": 66,
+        "strike_min": 15000.0,
+        "strike_max": 200000.0
+      }
+    ]
+  },
+  "files": [
+    {
+      "file": "data/RND_1.2.tar.gz",
+      "size_bytes": 45047,
+      "sha256": "05b18330fbe734153a9e387402f16ee9242bc54ff12a0a7e20880dc2df5585e6"
+    },
+    {
+      "file": "data/sp500_2013_06_24_smile.csv",
+      "size_bytes": 33374,
+      "sha256": "0d12cce5c87ea16c7b3d7022761318fd47df3a8770cf61c2737791769e62a786"
+    },
+    {
+      "file": "data/deribit_btc_options.json",
+      "size_bytes": 785896,
+      "sha256": "88439f0c73f591d638ed7edc52e8cc7f12c2d8c31d7021262a1bc107c88fa74b"
+    },
+    {
+      "file": "data/deribit_btc_smiles.csv",
+      "size_bytes": 47397,
+      "sha256": "ed347cc9f9d9bf97e7c6226b7c195364ef79010e3d682ed2ede476333097bb90"
+    },
+    {
+      "file": "data/oracle_reference.json",
+      "size_bytes": 5928,
+      "sha256": "eab90bb39d4cd17571e39b38b1c1c3ab992323dce11a21f54bf0fbf6ff66eb10"
+    },
+    {
+      "file": "data/benchmark_results.json",
+      "size_bytes": 8212,
+      "sha256": "1fdb3d53c19a05dc9d45f2832f9be90356b12bde9aef50682bea9acdac9ec67b"
+    }
+  ]
+}
