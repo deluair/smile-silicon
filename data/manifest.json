@@ -84,8 +84,8 @@
     },
     {
       "file": "data/benchmark_results.json",
-      "size_bytes": 13640,
-      "sha256": "96ac2a6a85849cadc25d6de2cfcc1f70d84ad80f16655eb59995d343f99cad1c"
+      "size_bytes": 13655,
+      "sha256": "9977331938993d0e8661bf03abd67f00fb8e1c256388fd58d8b0f7055010fd17"
     }
   ]
 }

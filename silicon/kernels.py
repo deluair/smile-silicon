@@ -581,9 +581,8 @@ def emit_eval_sabr_smile(asm: Arm64Asm, fn_label: str = "_eval_sabr_smile") -> N
     have_k = f"{fn_label}_have_k"
     store_one = f"{fn_label}_store_one"
 
+    asm.cbz(20, done_lbl)
     asm.label(loop_lbl)
-    asm.cmp(22, 20)
-    asm.b_cond("hs", done_lbl)
 
     # Load pair of strikes (or duplicate last strike if odd tail)
     asm.add_imm(9, 22, 1)
@@ -697,7 +696,8 @@ def emit_eval_sabr_smile(asm: Arm64Asm, fn_label: str = "_eval_sabr_smile") -> N
 
     asm.label(store_one)
     asm.add_imm(22, 22, 2)
-    asm.b(loop_lbl)
+    asm.cmp(22, 20)
+    asm.b_cond("lo", loop_lbl)
 
     asm.label(done_lbl)
     asm.mov(0, 23)
@@ -944,9 +944,8 @@ def emit_calib_sabr_one(asm: Arm64Asm, fn_label: str = "_calib_sabr_one") -> Non
         dn = f"{fn_label}_sse_{tag}_dn"
         tl = f"{fn_label}_sse_{tag}_tl"
         hk = f"{fn_label}_sse_{tag}_hk"
+        asm.cbz(20, dn)
         asm.label(lp)
-        asm.cmp(26, 20)
-        asm.b_cond("hs", dn)
         asm.add_imm(9, 26, 1)
         asm.cmp(9, 20)
         asm.b_cond("hs", tl)
@@ -978,7 +977,8 @@ def emit_calib_sabr_one(asm: Arm64Asm, fn_label: str = "_calib_sabr_one") -> Non
         asm.fmul_2d(0, 0, 0)      # diff^2
         asm.fmla_2d(24, 26, 0)    # sse += w * diff^2
         asm.add_imm(26, 26, 2)
-        asm.b(lp)
+        asm.cmp(26, 20)
+        asm.b_cond("lo", lp)
         asm.label(dn)
         asm.faddp_d(0, 24)
 
@@ -1037,7 +1037,7 @@ def emit_calib_sabr_one(asm: Arm64Asm, fn_label: str = "_calib_sabr_one") -> Non
     asm.str_d(6, SP, 152)    # inv_dn
 
     # Zero 9 accumulators in SP[160..303]
-    asm.eor_v16b(0, 0, 0)
+    asm.movi_2d_zero(0)
     for k in range(9):
         asm.str_q(0, SP, 160 + 16 * k)
 
@@ -1047,9 +1047,8 @@ def emit_calib_sabr_one(asm: Arm64Asm, fn_label: str = "_calib_sabr_one") -> Non
     j_done = f"{fn_label}_jdn"
     j_tl = f"{fn_label}_jtl"
     j_hk = f"{fn_label}_jhk"
+    asm.cbz(20, j_done)
     asm.label(j_loop)
-    asm.cmp(26, 20)
-    asm.b_cond("hs", j_done)
     asm.add_imm(9, 26, 1)
     asm.cmp(9, 20)
     asm.b_cond("hs", j_tl)
@@ -1180,7 +1179,8 @@ def emit_calib_sabr_one(asm: Arm64Asm, fn_label: str = "_calib_sabr_one") -> Non
     asm.str_q(5, SP, 288)
 
     asm.add_imm(26, 26, 2)
-    asm.b(j_loop)
+    asm.cmp(26, 20)
+    asm.b_cond("lo", j_loop)
     asm.label(j_done)
 
     # Horizontal reduce 9 vectors and build 3x4 augmented matrix at [WS + WS_SOLVE_MAT]
@@ -1908,18 +1908,17 @@ def emit_heston_eval_strikes_4x(asm: Arm64Asm, fn_label: str = "_heston_eval_str
     asm.ldr(24, WS, HCTX_T_COS)    # T_cos base
     asm.ldr(25, WS, HCTX_T_SIN)    # T_sin base
 
-    # ---------- Main 4-strike blocked loop (m + 3 < n_k) ----------
+    # ---------- Main 4-strike blocked loop (m + 3 < n_k, single-branch bottom test) ----------
     lp4 = f"{fn_label}_lp4"
     tail_check = f"{fn_label}_tail_chk"
+    asm.cmp_imm(22, 4)
+    asm.b_cond("lo", tail_check)
     asm.label(lp4)
-    asm.add_imm(9, 23, 4)
-    asm.cmp(9, 22)
-    asm.b_cond("hi", tail_check)
 
-    # Zero 8 independent FP64 NEON accumulators (v0..v7):
+    # Zero 8 independent FP64 NEON accumulators (v0..v7) via zero-latency movi.2d #0:
     # (v0,v1) = strike m+0, (v2,v3) = strike m+1, (v4,v5) = strike m+2, (v6,v7) = strike m+3
     for r in range(8):
-        asm.eor_v16b(r, r, r)
+        asm.movi_2d_zero(r)
 
     # Each strike row in T_cos/T_sin is QUAD_N*8 = 1280 bytes = (m << 10) + (m << 8).
     # Use 8 auto-incrementing row pointers (x11..x17, x26) + phi_re(x9), phi_im(x10), cnt(x27)!
@@ -2095,7 +2094,9 @@ def emit_heston_eval_strikes_4x(asm: Arm64Asm, fn_label: str = "_heston_eval_str
     asm.stp_q(29, 8, 9, 0)
 
     asm.add_imm(23, 23, 4)
-    asm.b(lp4)
+    asm.add_imm(9, 23, 4)
+    asm.cmp(9, 22)
+    asm.b_cond("ls", lp4)
 
     # ---------- Remainder loop (0..3 tail strikes, 1 strike at a time) ----------
     asm.label(tail_check)
@@ -2103,8 +2104,8 @@ def emit_heston_eval_strikes_4x(asm: Arm64Asm, fn_label: str = "_heston_eval_str
     asm.cmp(23, 22)
     asm.b_cond("hs", done_lbl)
 
-    asm.eor_v16b(0, 0, 0)
-    asm.eor_v16b(1, 1, 1)
+    asm.movi_2d_zero(0)
+    asm.movi_2d_zero(1)
     asm.mov(9, 19)
     asm.mov(10, 20)
     asm.lsl_imm(26, 23, 10)        # m * 1024

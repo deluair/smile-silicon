@@ -83,7 +83,7 @@ static inline float64x2_t neon_exp_2d(float64x2_t x) {
     return res;
 }
 
-static inline void neon_exp_4d(float64x2_t x0, float64x2_t x1, float64x2_t *o0, float64x2_t *o1) {
+static inline void neon_exp_4d(float64x2_t x0, float64x2_t x1, float64x2_t *restrict o0, float64x2_t *restrict o1) {
     *o0 = neon_exp_2d(x0);
     *o1 = neon_exp_2d(x1);
 }
@@ -132,12 +132,12 @@ static inline float64x2_t neon_ln_2d(float64x2_t x) {
     return res;
 }
 
-static inline void neon_ln_4d(float64x2_t x0, float64x2_t x1, float64x2_t *o0, float64x2_t *o1) {
+static inline void neon_ln_4d(float64x2_t x0, float64x2_t x1, float64x2_t *restrict o0, float64x2_t *restrict o1) {
     *o0 = neon_ln_2d(x0);
     *o1 = neon_ln_2d(x1);
 }
 
-static inline void neon_sincos_2d(float64x2_t x, float64x2_t *out_s, float64x2_t *out_c) {
+static inline void neon_sincos_2d(float64x2_t x, float64x2_t *restrict out_s, float64x2_t *restrict out_c) {
     const float64x2_t inv_pi2 = vdupq_n_f64(0.63661977236758134307553505349006);
     const float64x2_t p2_hi = vdupq_n_f64(1.57079631090164185e+00);
     const float64x2_t p2_mid = vdupq_n_f64(1.58932547122958567e-08);
@@ -177,7 +177,7 @@ static inline void neon_sincos_2d(float64x2_t x, float64x2_t *out_s, float64x2_t
 
 static inline void neon_sincos_4d(
     float64x2_t x0, float64x2_t x1,
-    float64x2_t *s0, float64x2_t *c0, float64x2_t *s1, float64x2_t *c1
+    float64x2_t *restrict s0, float64x2_t *restrict c0, float64x2_t *restrict s1, float64x2_t *restrict c1
 ) {
     neon_sincos_2d(x0, s0, c0);
     neon_sincos_2d(x1, s1, c1);
@@ -229,7 +229,7 @@ static inline float64x2_t neon_atan2_2d(float64x2_t y, float64x2_t x) {
 
 static inline void neon_atan2_4d(
     float64x2_t y0, float64x2_t x0, float64x2_t y1, float64x2_t x1,
-    float64x2_t *o0, float64x2_t *o1
+    float64x2_t *restrict o0, float64x2_t *restrict o1
 ) {
     *o0 = neon_atan2_2d(y0, x0);
     *o1 = neon_atan2_2d(y1, x1);
@@ -421,9 +421,9 @@ static inline float64x2_t sabr_hagan_iv_2d(
 }
 
 static int eval_sabr_smile_simd(
-    const double *K_arr, uint64_t n,
+    const double *restrict K_arr, uint64_t n,
     double F, double T, double r, double alpha, double beta, double rho, double nu, double dk_fd,
-    double *out4, uint64_t *out_n_arb
+    double *restrict out4, uint64_t *restrict out_n_arb
 ) {
     float64x2_t vF = vdupq_n_f64(F), vT = vdupq_n_f64(T);
     float64x2_t vsT = vdupq_n_f64(sqrt(T)), vdf = vdupq_n_f64(exp(-r * T)), verT = vdupq_n_f64(exp(r * T));
@@ -497,7 +497,7 @@ static int eval_sabr_smile_simd(
 /* 4-node (2x float64x2_t) interleaved Albrecher Little Trap 160-pt CF (matched to ARM64!) */
 static void heston_stage_a_4node_simd(
     double T, double v0, double kappa, double theta, double sigma_v, double rho,
-    double *phi_re, double *phi_im, double *out_vbar
+    double *restrict phi_re, double *restrict phi_im, double *restrict out_vbar
 ) {
     double kt = kappa * T;
     double decay_ratio = (kt < 1e-6) ? (1.0 - 0.5 * kt + (kt * kt) / 6.0) : ((1.0 - exp(-kt)) / kt);
@@ -629,10 +629,10 @@ static void heston_stage_a_4node_simd(
 /* 4-strike blocked, 8-accumulator contraction + single-exp [8/8] erfcx BS-CV (matched to ARM64!) */
 static void heston_eval_strikes_4x_simd(
     double F, double T, double df,
-    const double *K_arr, const double *k_log, const double *s_scale,
-    const double *T_cos, const double *T_sin, uint64_t n_k,
-    const double *phi_re, const double *phi_im, double v_bar,
-    double *prices_out
+    const double *restrict K_arr, const double *restrict k_log, const double *restrict s_scale,
+    const double *restrict T_cos, const double *restrict T_sin, uint64_t n_k,
+    const double *restrict phi_re, const double *restrict phi_im, double v_bar,
+    double *restrict prices_out
 ) {
     double s_sqrtT = sqrt(v_bar * T);
     float64x2_t vF = vdupq_n_f64(F);
@@ -713,7 +713,7 @@ static void heston_eval_strikes_4x_simd(
     }
 }
 
-static int solve_3x3(double A[3][3], const double b[3], double x[3]) {
+static int solve_3x3(double A[3][3], const double *restrict b, double *restrict x) {
     double M[3][4];
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) M[i][j] = A[i][j];
@@ -746,7 +746,7 @@ static int solve_3x3(double A[3][3], const double b[3], double x[3]) {
     return 1;
 }
 
-static int solve_5x5(double A[5][5], const double b[5], double x[5]) {
+static int solve_5x5(double A[5][5], const double *restrict b, double *restrict x) {
     double M[5][6];
     for (int i = 0; i < 5; ++i) {
         for (int j = 0; j < 5; ++j) M[i][j] = A[i][j];
@@ -786,10 +786,10 @@ static inline double clamp_d(double v, double lo, double hi) {
 }
 
 static int calib_sabr_one_simd(
-    const double *K_arr, const double *iv_mkt, const double *w_arr, uint64_t n,
+    const double *restrict K_arr, const double *restrict iv_mkt, const double *restrict w_arr, uint64_t n,
     double F, double T, double r, double beta,
     double alpha, double rho, double nu, double dk_fd, uint64_t max_iter,
-    double *summary8, double *out_smile4
+    double *restrict summary8, double *restrict out_smile4
 ) {
     const float64x2_t one = vdupq_n_f64(1.0);
     float64x2_t vF = vdupq_n_f64(F), vT = vdupq_n_f64(T), vb = vdupq_n_f64(beta);
@@ -926,12 +926,12 @@ static int calib_sabr_one_simd(
 
 static int calib_heston_one_simd(
     double F, double T, double df,
-    const double *K_arr, const double *C_mkt, const double *w_arr,
-    const double *k_log, const double *s_scale,
-    const double *T_cos, const double *T_sin, uint64_t n_k,
-    const double start5[5], uint64_t max_iter,
-    double *summary8, double *prices_out,
-    double *work_p0, double *work_pp, double *work_pm, double *work_J
+    const double *restrict K_arr, const double *restrict C_mkt, const double *restrict w_arr,
+    const double *restrict k_log, const double *restrict s_scale,
+    const double *restrict T_cos, const double *restrict T_sin, uint64_t n_k,
+    const double *restrict start5, uint64_t max_iter,
+    double *restrict summary8, double *restrict prices_out,
+    double *restrict work_p0, double *restrict work_pp, double *restrict work_pm, double *restrict work_J
 ) {
     static const double LO[5] = {1e-4, 0.05, 1e-4, 0.02, -0.995};
     static const double HI[5] = {4.0, 25.0, 4.0, 4.0, 0.995};

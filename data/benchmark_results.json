@@ -1,31 +1,31 @@
 {
   "schema_version": 1,
-  "generated_utc": "2026-12-24T16:27:26Z",
+  "generated_utc": "2026-12-25T13:59:40Z",
   "hardware": {
-    "cpu": "Apple M4",
+    "cpu": "Apple M5 Max",
     "arch": "arm64",
-    "os": "macOS-26.7.5-arm64-arm-64bit",
+    "os": "macOS-27.3.1-arm64-arm-64bit-Mach-O",
     "quantlib_version": "1.44.1"
   },
   "binaries": {
     "arm64": {
       "path": "dist/smile_arm64",
       "size_bytes": 33144,
-      "sha256": "60b945bff274f74830c411f52c3372e8fc46a3427c81c76b894d86bc07462099"
+      "sha256": "c85ddb8acd344df23bba18ad2cb19f72f40881fec8988a8c75413fdcc4d6feca"
     },
     "neon_c": {
       "path": "baselines/c/smile_c_simd",
       "size_bytes": 84208,
-      "sha256": "df47bc08d65fc012484f54f1bac6104331840c0a82bc48703385b9d59245b0f0"
+      "sha256": "67141592fd8fe5bc18ece15ea2e1a6357c4252472c1781a835707c898dde8736"
     },
     "scalar_c": {
       "path": "baselines/c/smile_c",
       "size_bytes": 51288,
-      "sha256": "9b4d909a485d870e2742bb4a68b7eee1fe8afb62663a20ad2716bfcf84986bce"
+      "sha256": "294d07caf8a61d582d1443a144f374e4e74867537f9680ed9ab15b08c5f8a757"
     }
   },
   "arm64_disasm": {
-    "instruction_count": 4688,
+    "instruction_count": 4684,
     "neon_simd_count": 1486,
     "mov_sp": 0,
     "any_xzr": 0,
@@ -233,7 +233,7 @@
           "nu": 2.820131730817601,
           "rmse_iv_bps": 146.20484242771354,
           "arb_flags": 0,
-          "elapsed_us": 38.458
+          "elapsed_us": 33.708
         },
         "heston": {
           "v0": 0.42363914177253625,
@@ -246,8 +246,8 @@
           "feller_margin": -12.252876888174384,
           "iters": 50,
           "max_iter": 50,
-          "grid_5000_ms": 27.300583,
-          "lm_5start_ms": 15.184125
+          "grid_5000_ms": 23.372375,
+          "lm_5start_ms": 12.988958
         }
       },
       "24SEP27": {
@@ -260,7 +260,7 @@
           "nu": 0.9050367415291174,
           "rmse_iv_bps": 61.536508691194285,
           "arb_flags": 0,
-          "elapsed_us": 34.666
+          "elapsed_us": 31.0
         },
         "heston": {
           "v0": 0.0944694399271392,
@@ -273,8 +273,8 @@
           "feller_margin": -10.237629053158404,
           "iters": 50,
           "max_iter": 50,
-          "grid_5000_ms": 26.028791,
-          "lm_5start_ms": 14.442833
+          "grid_5000_ms": 22.600083,
+          "lm_5start_ms": 12.67225
         }
       },
       "26MAR27": {
@@ -287,7 +287,7 @@
           "nu": 1.660847123451789,
           "rmse_iv_bps": 115.10213414676954,
           "arb_flags": 0,
-          "elapsed_us": 32.833
+          "elapsed_us": 29.291
         },
         "heston": {
           "v0": 0.27584511029473785,
@@ -300,8 +300,8 @@
           "feller_margin": -8.026938225945775,
           "iters": 50,
           "max_iter": 50,
-          "grid_5000_ms": 25.737125,
-          "lm_5start_ms": 14.393333
+          "grid_5000_ms": 22.228833,
+          "lm_5start_ms": 12.437708
         }
       }
     }
@@ -309,54 +309,54 @@
   "benchmarks": {
     "mode0_sabr_bl_146k": {
       "arm64": {
-        "median_ns": 12458.0,
-        "median_ms": 0.012458,
-        "min_ms": 0.012083,
-        "p95_ms": 0.023083,
+        "median_ns": 10833.0,
+        "median_ms": 0.010833,
+        "min_ms": 0.010666,
+        "p95_ms": 0.011,
         "cntfrq_hz": 24000000,
         "reps": 11
       },
       "neon_c": {
-        "median_ns": 13333.0,
-        "median_ms": 0.013333,
-        "min_ms": 0.013042,
-        "p95_ms": 0.0230505,
+        "median_ns": 11559.0,
+        "median_ms": 0.011559,
+        "min_ms": 0.011143,
+        "p95_ms": 0.0117885,
         "cntfrq_hz": 1000000000,
         "reps": 11
       },
       "scalar_c": {
-        "median_ns": 16642.0,
-        "median_ms": 0.016642,
-        "min_ms": 0.015917,
-        "p95_ms": 0.032934,
+        "median_ns": 13600.0,
+        "median_ms": 0.0136,
+        "min_ms": 0.013208,
+        "p95_ms": 0.013934,
         "cntfrq_hz": 1000000000,
         "reps": 11
       },
-      "speedup_vs_neon_c": 1.070235992936266,
-      "speedup_vs_scalar_c": 1.3358484507946702
+      "speedup_vs_neon_c": 1.0670174466906674,
+      "speedup_vs_scalar_c": 1.2554232437921167
     },
     "mode1_sabr_calib_20x": {
       "arm64": {
-        "median_ns": 2015750.0,
-        "median_ms": 2.01575,
-        "min_ms": 2.000708,
-        "p95_ms": 2.049516,
+        "median_ns": 1730458.0,
+        "median_ms": 1.730458,
+        "min_ms": 1.727833,
+        "p95_ms": 1.7329078,
         "cntfrq_hz": 24000000,
         "reps": 9
       },
       "neon_c": {
-        "median_ns": 1747085.0,
-        "median_ms": 1.747085,
-        "min_ms": 1.735443,
-        "p95_ms": 1.7765358,
+        "median_ns": 1437076.0,
+        "median_ms": 1.437076,
+        "min_ms": 1.431534,
+        "p95_ms": 1.4433532,
         "cntfrq_hz": 1000000000,
         "reps": 9
       },
       "scalar_c": {
-        "median_ns": 2936455.0,
-        "median_ms": 2.936455,
-        "min_ms": 2.89242,
-        "p95_ms": 2.9519278,
+        "median_ns": 2336146.0,
+        "median_ms": 2.336146,
+        "min_ms": 2.334045,
+        "p95_ms": 2.343961,
         "cntfrq_hz": 1000000000,
         "reps": 9
       },
@@ -365,33 +365,33 @@
         "neon_c": 9,
         "scalar_c": 9
       },
-      "python_scipy_ms": 19.0055,
-      "speedup_vs_neon_c": 0.8667171028153293,
-      "speedup_vs_scalar_c": 1.4567555500434082,
-      "speedup_vs_scipy": 9.428500558104924
+      "python_scipy_ms": 15.179292,
+      "speedup_vs_neon_c": 0.8304599129247864,
+      "speedup_vs_scalar_c": 1.3500160073229168,
+      "speedup_vs_scipy": 8.771834970857427
     },
     "mode2_heston_5000x146": {
       "arm64": {
-        "median_ns": 39215000.0,
-        "median_ms": 39.215,
-        "min_ms": 38.567375,
-        "p95_ms": 39.674558,
+        "median_ns": 32809750.0,
+        "median_ms": 32.80975,
+        "min_ms": 32.772375,
+        "p95_ms": 33.3310332,
         "cntfrq_hz": 24000000,
         "reps": 9
       },
       "neon_c": {
-        "median_ns": 39508555.0,
-        "median_ms": 39.508555,
-        "min_ms": 39.43042,
-        "p95_ms": 40.1674528,
+        "median_ns": 33172523.0,
+        "median_ms": 33.172523,
+        "min_ms": 32.756737,
+        "p95_ms": 33.2341856,
         "cntfrq_hz": 1000000000,
         "reps": 9
       },
       "scalar_c": {
-        "median_ns": 100599248.0,
-        "median_ms": 100.599248,
-        "min_ms": 99.741488,
-        "p95_ms": 101.482601,
+        "median_ns": 87067858.0,
+        "median_ms": 87.067858,
+        "min_ms": 86.875795,
+        "p95_ms": 87.31895279999999,
         "cntfrq_hz": 1000000000,
         "reps": 9
       },
@@ -400,35 +400,35 @@
       "feller_ok_count": 1696,
       "quantlib_quadrature_order": 160,
       "quantlib_extrapolated": true,
-      "quantlib_sample_50_ms": 209.509833,
-      "quantlib_scaled_5000_ms": 20950.9833,
-      "speedup_vs_neon_c": 1.0074857835012112,
-      "speedup_vs_scalar_c": 2.565325717200051,
-      "speedup_vs_quantlib": 534.2594236899146,
-      "million_valuations_per_sec": 18.615325768200947
+      "quantlib_sample_50_ms": 181.700333,
+      "quantlib_scaled_5000_ms": 18170.0333,
+      "speedup_vs_neon_c": 1.0110568657182697,
+      "speedup_vs_scalar_c": 2.653719031690275,
+      "speedup_vs_quantlib": 553.7998095078444,
+      "million_valuations_per_sec": 22.249483766258507
     },
     "mode3_heston_lm_5start": {
       "arm64": {
-        "median_ns": 17596708.0,
-        "median_ms": 17.596708,
-        "min_ms": 17.358958,
-        "p95_ms": 17.7576412,
+        "median_ns": 14637750.0,
+        "median_ms": 14.63775,
+        "min_ms": 14.612375,
+        "p95_ms": 14.659116,
         "cntfrq_hz": 24000000,
         "reps": 9
       },
       "neon_c": {
-        "median_ns": 17324234.0,
-        "median_ms": 17.324234,
-        "min_ms": 17.291199,
-        "p95_ms": 17.596776,
+        "median_ns": 14431897.0,
+        "median_ms": 14.431897,
+        "min_ms": 14.364488,
+        "p95_ms": 14.5072136,
         "cntfrq_hz": 1000000000,
         "reps": 9
       },
       "scalar_c": {
-        "median_ns": 43956496.0,
-        "median_ms": 43.956496,
-        "min_ms": 43.297384,
-        "p95_ms": 44.1975886,
+        "median_ns": 38311578.0,
+        "median_ms": 38.311578,
+        "min_ms": 38.210758,
+        "p95_ms": 38.425317,
         "cntfrq_hz": 1000000000,
         "reps": 9
       },
@@ -455,8 +455,8 @@
           40
         ]
       },
-      "speedup_vs_neon_c": 0.9845156264455829,
-      "speedup_vs_scalar_c": 2.497995420507063
+      "speedup_vs_neon_c": 0.985936841386142,
+      "speedup_vs_scalar_c": 2.6173133165957885
     }
   }
 }

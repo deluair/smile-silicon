@@ -700,8 +700,6 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.movz(23, 0)                   # feller_ok count
 
     asm.label("_m2_plp")
-    asm.cmp(19, 20)
-    asm.b_cond("hs", "_m2_pdn")
 
     # Load (T, v0[p], ka[p], th[p], sv[p], rh[p]) -> d0..d5
     asm.ldr_d(0, WS, HCTX_T)
@@ -748,39 +746,34 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.mov(2, 24)
     asm.bl("_heston_eval_strikes_4x")
 
-    # Vectorized RMSE + max_err across n_k strikes (2 strikes/iter in NEON!)
+    # Vectorized RMSE + max_err across n_k strikes (2 strikes/iter, 1-branch post-index NEON!)
     asm.ldr(11, WS, HCTX_C_MKT)
     asm.ldr(12, WS, HCTX_W_ARR)
-    asm.eor_v16b(0, 0, 0)             # wsse_vec
-    asm.eor_v16b(1, 1, 1)             # maxe_vec
-    asm.movz(10, 0)
+    asm.mov(14, 24)                   # cur dst ptr
+    asm.movi_2d_zero(0)               # wsse_vec
+    asm.movi_2d_zero(1)               # maxe_vec
+    asm.lsr_imm(13, 21, 1)            # n_k // 2 pairs
+    asm.cbz(13, "_m2_err1")
     asm.label("_m2_err2")
-    asm.add_imm(13, 10, 1)
-    asm.cmp(13, 21)
-    asm.b_cond("hs", "_m2_err1")
-    asm.add(14, 24, 10, shift_lsl=3)
-    asm.ldr_q(2, 14, 0)
-    asm.add(14, 11, 10, shift_lsl=3)
-    asm.ldr_q(3, 14, 0)
-    asm.add(14, 12, 10, shift_lsl=3)
-    asm.ldr_q(4, 14, 0)
+    asm.ldr_q_post(2, 14, 16)
+    asm.ldr_q_post(3, 11, 16)
+    asm.ldr_q_post(4, 12, 16)
     asm.fsub_2d(2, 2, 3)
     asm.fabs_2d(2, 2)
     asm.fmax_2d(1, 1, 2)
     asm.fmul_2d(2, 2, 2)
     asm.fmla_2d(0, 4, 2)
-    asm.add_imm(10, 10, 2)
-    asm.b("_m2_err2")
+    asm.subs_imm(13, 13, 1)
+    asm.b_cond("ne", "_m2_err2")
 
     asm.label("_m2_err1")
     asm.faddp_d(0, 0)                 # wsse
     asm.dup_d_elem1(5, 1)
     asm.fmax_d(1, 1, 5)               # max_e
-    asm.cmp(10, 21)
-    asm.b_cond("hs", "_m2_errdn")
-    asm.ldr_d_reg_lsl3(2, 24, 10)
-    asm.ldr_d_reg_lsl3(3, 11, 10)
-    asm.ldr_d_reg_lsl3(4, 12, 10)
+    asm.tbz(21, 0, "_m2_errdn")
+    asm.ldr_d(2, 14, 0)
+    asm.ldr_d(3, 11, 0)
+    asm.ldr_d(4, 12, 0)
     asm.fsub_d(2, 2, 3)
     asm.fabs_d(2, 2)
     asm.fmax_d(1, 1, 2)
@@ -811,7 +804,8 @@ def build_smile_binary(out_path: pathlib.Path) -> dict:
     asm.str_d(4, 11, 24)
 
     asm.add_imm(19, 19, 1)
-    asm.b("_m2_plp")
+    asm.cmp(19, 20)
+    asm.b_cond("lo", "_m2_plp")
     asm.label("_m2_pdn")
     asm.str(23, WS, WS_N_AUX0)
 
